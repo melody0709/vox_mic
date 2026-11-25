@@ -54,13 +54,20 @@ $LineBaselines = @{
     # does not need another raise; they still only move down from here.
     'src/settings_dialog.cpp'       = 1280
     # 621 -> ~634 across the same two steps, rounded up likewise.
-    'src/settings_layout.cpp'       = 650   # layout engine: the only place a coordinate is computed
+    # 650 -> 663 for the blank-page fix: showPage() now owns both the visibility
+    # toggle and the invalidation of the widgets it toggles, and does them in
+    # that order. That ordering is the fix, not refactor debt - the window used
+    # to rely on ShowWindow side effects that do not fire for children whose own
+    # visibility never changed, so it opened white, and interleaving the toggle
+    # with the paint made a page switch come up blank. The comment above the
+    # function carries the same explanation.
+    'src/settings_layout.cpp'       = 663   # layout engine: the only place a coordinate is computed
     'src/settings_layout.h'         = 140
     'src/settings_fields.h'         = 231   # the field table: one row per option
     'src/settings_metrics.h'        = 77    # every size, gap and font height
     'src/settings_control_ids.h'    = 45
     'src/settings_theme.h'          = 63    # the design tokens; nothing names a colour elsewhere
-    'src/main.cpp'                  = 660   # pre-B2 value was 650; +5 for the IsDialogMessage routing
+    'src/main.cpp'                  = 664   # pre-B2 value was 650; +5 for the IsDialogMessage routing, +4 for exempting WM_NOTIFY/WM_COMMAND from it
     'src/mic_usage_monitor.cpp'     = 652
     'src/dsp/dpdfnet_processor.cpp' = 761   # pre-B2: 728; 33 lines of accepted debt
     'src/dsp/sherpa_onnx_api.h'     = 80    # extracted dynamic loader

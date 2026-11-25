@@ -2,6 +2,26 @@
 
 **简体中文** | [English](../../CHANGELOG.md)
 
+## v0.7.1 (2026-09-18)
+
+### 设置窗口绘制与切页修复
+
+| 修复 | 说明 |
+|------|------|
+| **设置窗口打开全白** | 窗口创建时隐藏、由托盘菜单显示。父窗口 `ShowWindow` **不会**为"自身可见性没变"的子控件排队 `WM_PAINT`，而本项目所有页面控件都创建为 `WS_VISIBLE`，正好命中该情况。结果是背景画好了、控件一个没画，必须鼠标划过才被系统补画。现在页面可见性与页面失效在 `Layout::showPage()` 里是同一个操作。 |
+| **DSP 页永远不显示** | 消息泵把每条消息都先交给 `IsDialogMessage`，而它会用对话框自身的导航逻辑消费 `WM_NOTIFY`。于是 `TCN_SELCHANGE` 从未到达窗口过程：tab 选中项变了但页面不切换，DSP 页恒为空白。现在 `WM_NOTIFY` / `WM_COMMAND` 豁免该调用。Tab 遍历与 Enter/Escape 默认按钮路径不受影响——已完整走通两页的 Tab 顺序验证。 |
+| **隐藏页文字残留** | 动态文本统一经由一个辅助函数写入，同时清掉底面上一条字符串。不可见的 static 收不到 `WM_PAINT`，短字符串替换长字符串时旧尾部会残留，且只在切到该页后才被发现。 |
+| **`WM_NOTIFY` 空指针解引用** | tab 切换处理里解引用了窗口状态指针却没做检查，是唯一未做检查的处理分支。 |
+| **升版本号后构建产物不同步** | `src/version.h` 是在 CMake configure 阶段读取的（用于生成 runtime manifest 与 MSI `ProductVersion`），但它没有被声明为 configure 依赖。因此只改版本号时，只有唯一包含该头文件的目标被重编，已安装的 `runtime-manifest.json` 与 `project(VERSION)` 会停留在旧号，直到某次无关改动顺带触发 reconfigure。现已在 `CMAKE_CONFIGURE_DEPENDS` 中登记，升版本号后下一次构建会自行重新 configure。 |
+
+### 发布标识
+
+| 项 | 说明 |
+|----|------|
+| **版本升级** | 桌面端与 Android 客户端同步升级为 `0.7.1` / Android `versionCode=16`。 |
+
+---
+
 ## v0.7.0 (2026-09-17)
 
 ### 设置界面规则化与原生浅色主题

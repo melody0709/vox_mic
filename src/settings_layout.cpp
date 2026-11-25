@@ -637,11 +637,27 @@ const std::vector<HWND>& Layout::pageWidgets(int page) const {
     return m_pageWidgets[page];
 }
 
+// Showing a page and invalidating it are one operation here, deliberately.
+//
+// ShowWindow on the *parent* does not queue WM_PAINT for children whose own
+// visibility never changed - and every page widget is created WS_VISIBLE, so a
+// window shown from the tray came up with a painted background and unpainted
+// children: a white client area that only filled in once the mouse drew a
+// repaint out of the system. Making the invalidation explicit removes the
+// dependency on that side effect.
+//
+// Toggle every widget first, invalidate once at the end. Interleaving the two
+// paints a widget before the page under it has been erased, and that erase then
+// lands on top of it: the page looks blank with every control in it visible.
+// RDW_ALLCHILDREN is what draws those controls; RDW_ERASE is what wipes the
+// previous page's text, without which a switch leaves it as a ghost.
 void Layout::showPage(int page) {
     for (int p = 0; p < static_cast<int>(m_pageWidgets.size()); ++p) {
-        const int cmd = (p == page) ? SW_SHOW : SW_HIDE;
-        for (HWND h : m_pageWidgets[p]) ShowWindow(h, cmd);
+        const bool visible = (p == page);
+        for (HWND h : m_pageWidgets[p]) ShowWindow(h, visible ? SW_SHOW : SW_HIDE);
     }
+    RedrawWindow(m_parent, nullptr, nullptr,
+        RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 }  // namespace settings

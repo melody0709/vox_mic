@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.24)
 
+# src/version.h is read at configure time (below) and substituted into the
+# runtime manifest template and the MSI ProductVersion. Ninja's RERUN_CMAKE
+# rule only watches files it knows CMake listed as inputs, and a header read
+# with file(READ) is not one of them - so a version-only bump rebuilt
+# tray_icon.cpp (it includes version.h) while leaving the installed
+# runtime-manifest.json and project(VERSION) on the OLD number until some
+# unrelated edit forced a reconfigure. Declaring the dependency closes that
+# gap: touch version.h and the next build reconfigures by itself.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/version.h")
+
 # 从 src/version.h 解析 APP_VERSION "x.y.z" → major/minor/patch（唯一版本源）
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/version.h" _version_h)
 if(_version_h MATCHES "APP_VERSION \"([0-9]+)\\.([0-9]+)\\.([0-9]+)\"")

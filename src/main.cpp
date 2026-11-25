@@ -631,7 +631,16 @@ int main(int argc, char* argv[]) {
         // Tab key walks its fields and Enter/Escape reach the default button -
         // the window is not a dialog, so without this there is no tab order at
         // all. It returns TRUE when it consumed the message itself.
-        if (IsDialogMessageA(hWnd, &msg)) continue;
+        //
+        // WM_NOTIFY and WM_COMMAND are exempt: they are how a control reports
+        // what the user just did, and IsDialogMessage runs a dialog's own
+        // navigation over them instead of delivering them. Swallowing
+        // TCN_SELCHANGE there left the DSP page blank - the tab moved but the
+        // window procedure was never told, so the page never switched.
+        if (msg.message != WM_NOTIFY && msg.message != WM_COMMAND &&
+            IsDialogMessageA(hWnd, &msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }

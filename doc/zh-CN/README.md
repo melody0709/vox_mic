@@ -13,6 +13,10 @@ Android 手机麦克风 → [VoxMic Source App] → ADB → 本程序 → VB-CAB
                                     [DSP] RNNoise/DPDFNet → HPF → EQ → Comp → Limiter
 ```
 
+## v0.7.1 设置窗口绘制修复
+
+修复设置窗口偶尔以全白状态打开、必须移动或点击鼠标才刷新的问题。根因有两个：一是在 `WM_SHOWWINDOW` 中用 `RDW_NOCHILDREN` 重绘，而父窗口 `ShowWindow` 并不会给自身可见性未变化的子控件排入 `WM_PAINT`，于是窗口背景画好了、子控件始终空白；二是消息泵对每条消息都调用 `IsDialogMessageA`，它会吞掉 `WM_NOTIFY`，导致 `TCN_SELCHANGE` 从未送达窗口过程——切换 Tab 后 DSP 页永远空白。此外一并修复了隐藏页面上的动态文本残留，以及 `WM_NOTIFY` 中 `pData` 未判空的问题。现在「显示页面」与「使页面失效」在 `Layout::showPage()` 里是同一次操作，不再依赖系统副作用。
+
 ## v0.7.0 设置界面规则化、浅色主题与 C++23 现代化
 
 设置界面实现彻底规则化，引入声明式字段表与 DPI 感知布局引擎。集成应用程序 manifest 启用 Common-Controls v6（现代 Win10/Win11 原生视觉样式）与 PerMonitorV2 高 DPI 缩放。落地基于设计 Token 的原生浅色主题、高对比度无障碍支持、标准键盘 Tab 导航环与规范字号阶梯（小节标题 15px、正文 14px、说明 12px）。项目代码升级至 ISO C++23 标准，消除全部全局 `extern` 声明（归零），采用 `std::jthread` / `stop_token` 加固有界退出，并实现 DPDFNet 神经网络降噪按需懒加载。
@@ -103,12 +107,12 @@ build.bat --package
 ```cmd
 cd android_app
 .\gradlew.bat assembleDebug --no-daemon --console=plain
-adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.0.apk"
+adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.1.apk"
 ```
 
 ## 性能
 
-| 指标 | v0.7.0 |
+| 指标 | v0.7.1 |
 |------|--------|
 | CPU 空闲 | **0-0.1%** |
 | CPU 激活 | ~0.1% (DSP) |

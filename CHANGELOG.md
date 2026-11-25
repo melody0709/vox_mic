@@ -2,6 +2,26 @@
 
 [简体中文](doc/zh-CN/CHANGELOG.md) | **English**
 
+## v0.7.1 (2026-09-18)
+
+### Settings window paint and page-switch fixes
+
+| Fix | Description |
+|-----|-------------|
+| **Settings window opened blank** | The window is created hidden and shown from the tray. `ShowWindow` on the parent does not queue `WM_PAINT` for children whose own visibility never changed - and every page widget is created `WS_VISIBLE`, so that was always the case. The window came up with a painted background and unpainted controls, and only filled in once the mouse drew a repaint out of the system. Page visibility and page invalidation are now one operation in `Layout::showPage()`. |
+| **DSP page never appeared** | `IsDialogMessage` was given every message before dispatch, and it consumes `WM_NOTIFY` as part of its own dialog navigation. `TCN_SELCHANGE` therefore never reached the window procedure: the tab selection moved but the page never switched, leaving an empty DSP page. `WM_NOTIFY` and `WM_COMMAND` are now exempt from `IsDialogMessage`. Tab traversal and the Enter/Escape default-button path are unaffected - verified by walking both pages' tab orders end to end. |
+| **Stale text on hidden pages** | Dynamic label text is now written through one helper that clears the previous string out of the surface. A static that is not visible gets no `WM_PAINT`, so a shorter replacement could leave the tail of the longer one behind, visible only later when that page was switched to. |
+| **Null dereference in `WM_NOTIFY`** | The tab-change handler dereferenced the window's state pointer without checking it, unlike every other handler. |
+| **Version bump left build artifacts stale** | `src/version.h` is read at CMake configure time (it feeds the runtime manifest and the MSI `ProductVersion`), but it was not declared to CMake as a configure dependency. A version-only bump therefore rebuilt the one target that includes it while leaving the installed `runtime-manifest.json` and `project(VERSION)` on the previous number until some unrelated edit happened to force a reconfigure. Fixed by registering it in `CMAKE_CONFIGURE_DEPENDS`; a version bump now reconfigures on the next build by itself. |
+
+### Release identity
+
+| Item | Description |
+|------|-------------|
+| **Version bump** | Bumped desktop and Android application to `0.7.1` / Android `versionCode=16`. |
+
+---
+
 ## v0.7.0 (2026-09-17)
 
 ### Settings UI regularization & native light theme
