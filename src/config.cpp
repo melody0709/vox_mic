@@ -86,8 +86,11 @@ Config Config::load() {
     cfg.serial = readIniString(path.c_str(), "Serial", "");
     cfg.host = readIniString(path.c_str(), "Host", "127.0.0.1");
     cfg.port = readIniInt(path.c_str(), "Port", 27183);
-    cfg.androidSocket = readIniString(path.c_str(), "AndroidSocket", "audiosource");
-    cfg.androidComponent = readIniString(path.c_str(), "AndroidComponent", "com.voxmic.source/.MainActivity");
+    cfg.androidComponent = readIniString(path.c_str(), "AndroidComponent", cfg.androidComponent.c_str());
+    const bool voxMicSource = cfg.androidComponent.starts_with("com.voxmic.source/");
+    cfg.androidSocket = readIniString(path.c_str(), "AndroidSocket",
+        voxMicSource ? "voxmicsource" : "audiosource");
+    if (voxMicSource && cfg.androidSocket == "audiosource") cfg.androidSocket = "voxmicsource";
     cfg.androidAppPreset = readIniInt(path.c_str(), "AndroidAppPreset", 1);
     cfg.gain = readIniFloat(path.c_str(), "Gain", 1.35f);
     if (cfg.gain < 0.25f) cfg.gain = 0.25f;

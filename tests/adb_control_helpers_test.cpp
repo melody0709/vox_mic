@@ -82,6 +82,18 @@ int main() {
            "parse ALIVE output");
     expect(parseSourceAliveOutput("DEAD\r\n") == SourceLiveness::Dead,
            "parse DEAD output");
+    expect(parseSourceAliveOutput("Client:\r\n    VoxMic listener: ALIVE\r\nUNSUPPORTED\r\n") ==
+               SourceLiveness::Alive, "service dump confirms the listener");
+    expect(parseSourceAliveOutput("Client:\n    VoxMic listener: DEAD\nUNSUPPORTED\n") ==
+               SourceLiveness::Dead, "service presence without listener is not readiness");
+    expect(parseSourceAliveOutput("No services match: com.voxmic.source/.RecordService\nUNSUPPORTED\n") ==
+               SourceLiveness::Dead, "a missing service must not enable an unverified forward");
+    expect(parseSourceAliveOutput("UNSUPPORTED\r\n") == SourceLiveness::Unsupported,
+           "legacy app with no listener probe is unverified");
+    expect(parseSourceAliveOutput("DEADLINE not reached\n") == SourceLiveness::Unknown,
+           "readiness markers must match a complete line");
+    expect(parseSourceAliveOutput("ALIVE\n[CANCELLED]\n") == SourceLiveness::Unknown,
+           "a cancelled command must not provide readiness evidence");
     expect(parseSourceAliveOutput("") == SourceLiveness::Unknown,
            "empty output is Unknown");
     expect(parseSourceAliveOutput("error: device offline\nDEAD\n") == SourceLiveness::Unknown,

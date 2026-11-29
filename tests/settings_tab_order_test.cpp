@@ -34,6 +34,13 @@ int main() {
     layout.build(hWnd, GetModuleHandleA(NULL));
     layout.showPage(0);
 
+    HWND dspStatus = layout.control(IDC_LABEL_NR_BACKEND_STATUS);
+    settings::setDynamicControlText(dspStatus, "hidden DSP status");
+    if (!dspStatus || IsWindowVisible(dspStatus)) {
+        std::fprintf(stderr, "FAIL: Updating DSP text must leave its page hidden\n");
+        return 1;
+    }
+
     HWND hTab = layout.control(IDC_TAB_MAIN);
     std::printf("Tab control HWND: %p\n", (void*)hTab);
 
@@ -59,6 +66,12 @@ int main() {
     }
 
     layout.showPage(1);
+    char updated[64] = {};
+    GetWindowTextA(dspStatus, updated, sizeof(updated));
+    if (!IsWindowVisible(dspStatus) || lstrcmpA(updated, "hidden DSP status") != 0) {
+        std::fprintf(stderr, "FAIL: DSP page must show the updated text\n");
+        return 1;
+    }
     std::vector<int> expectedPage1 = {
         IDC_CHECK_NR, IDC_COMBO_NR_BACKEND, IDC_TRACKBAR_NRSTR,
         IDC_CHECK_EQ, IDC_TRACKBAR_PRES, IDC_TRACKBAR_BASS, IDC_CHECK_COMP,

@@ -3,8 +3,10 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <cstdio>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include "wasapi_output.h"
 #include "socket_client.h"
@@ -21,12 +23,9 @@
 #define IDLE_HEALTH_CHECK_MS 15000
 #define ADB_LOST_RETRY_MIN_MS 1000
 #define ADB_LOST_RETRY_MAX_MS 3000
-#define ADB_LOST_LOG_MS 30000
 
 // Shared cross-thread state now lives in g_appState (src/app_state.h), so only
 // the main.cpp-local plumbing is defined here.
-static std::atomic<bool> g_streaming{false};
-static std::atomic<bool> g_micStreaming{false};
 static std::atomic<uint64_t> g_sourceBlocksReceived{0};
 static std::atomic<uint64_t> g_sourceBlocksDiscarded{0};
 static std::atomic<uint64_t> g_sourceBlocksPushed{0};
@@ -39,12 +38,6 @@ void setDemandModeRuntime(bool enabled) {
     g_appState.demandMode.store(enabled, std::memory_order_release);
     g_micMonitor.onDemandModeChanged();
 }
-
-enum class BridgeRecoveryState {
-    Healthy,
-    AdbLost,
-    Recovering
-};
 
 enum BridgeStatus {
     BRIDGE_STARTING = 0,
@@ -177,164 +170,90 @@ void micMonitorThread() {
     g_micMonitor.shutdown();
 }
 
-void audioBridgeThread() {
-    ADBControl adb;
-    SocketClient socketClient;
+struct AdbWorkerState {
+    std::atomic<bool> forwardPrepared{false};
+    std::atomic<bool> repairRequested{false};
+    std::atomic<bool> socketConnected{false};
+    std::atomic<BridgeStatus> status{BRIDGE_STARTING};
+};
 
+static void maintainAudioSource(std::stop_token stop, const Config& cfg, AdbWorkerState& state) {
+    ADBControl adb(stop);
+    const std::string remoteSocket = "localabstract:" + cfg.androidSocket;
+    bool ready = false;
+    uint64_t nextCheck = 0;
+    uint64_t nextRepair = 0;
+    uint64_t retryMs = ADB_LOST_RETRY_MIN_MS;
+
+    while (!stop.stop_requested()) {
+        const auto now = GetTickCount64();
+        const bool repair = now >= nextRepair && state.repairRequested.exchange(false);
+        if (!repair && (now < nextCheck || (ready && state.socketConnected.load()))) {
+            Sleep(100);
+            continue;
+        }
+        if (ready && !repair && adb.isDeviceOnline() &&
+            adb.verifyForward(cfg.port, remoteSocket) &&
+            adb.checkAudioSourceLiveness(cfg.androidComponent, cfg.androidSocket)
+                != adb_helpers::SourceLiveness::Dead) {
+            nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
+            continue;
+        }
+        if (ready && !repair && state.socketConnected.load()) {
+            nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
+            continue;
+        }
+
+        state.status.store(BRIDGE_RECOVERING);
+        const bool online = !adb.selectedSerial().empty() && adb.isDeviceOnline();
+        if (online || adb.init(cfg.serial)) {
+            const auto setup = adb.setupAudioSource(cfg.androidComponent, cfg.androidSocket,
+                cfg.port, cfg.nsEnabled, cfg.aecEnabled, cfg.agcEnabled);
+            ready = setup.has_value();
+            if (!ready && !stop.stop_requested()) {
+                printf("[ADB] %s\n", describe(setup.error()).c_str());
+                fflush(stdout);
+            }
+        } else {
+            ready = false;
+        }
+        nextRepair = GetTickCount64() + ADB_LOST_RETRY_MIN_MS;
+        if (ready) {
+            state.forwardPrepared.store(true);
+            state.status.store(BRIDGE_IDLE_SLEEP);
+            retryMs = ADB_LOST_RETRY_MIN_MS;
+            nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
+        } else {
+            state.status.store(BRIDGE_ADB_LOST);
+            nextCheck = GetTickCount64() + retryMs;
+            nextRepair = nextCheck;
+            retryMs = std::min<uint64_t>(retryMs + 1000, ADB_LOST_RETRY_MAX_MS);
+        }
+    }
+    if (state.forwardPrepared.load()) adb.cleanup(cfg.port);
+}
+
+void audioBridgeThread() {
+    SocketClient socketClient;
     if (const auto started = socketClient.init(); !started) {
-        printf("ERROR: Failed to initialize Winsock (%s)\n",
-            describe(started.error()).c_str());
+        printf("ERROR: Failed to initialize Winsock (%s)\n", describe(started.error()).c_str());
         return;
     }
 
-    std::string serial = g_appState.config.serial;
-    std::string host = g_appState.config.host;
-    int port = g_appState.config.port;
-    std::string androidComponent = g_appState.config.androidComponent;
-    std::string androidSocket = g_appState.config.androidSocket;
-    std::string remoteSocket = "localabstract:" + androidSocket;
-    bool ns = g_appState.config.nsEnabled;
-    bool aec = g_appState.config.aecEnabled;
-    bool agc = g_appState.config.agcEnabled;
-    syncDspAtomsFromConfig();
-
-    if (!g_appState.running.load()) return;
-
+    const Config cfg = g_appState.config;
+    syncDspAtomsFromConfig(cfg, false);
+    auto adbState = std::make_shared<AdbWorkerState>();
+    std::jthread adbWorker([adbState, cfg](std::stop_token stop) {
+        maintainAudioSource(stop, cfg, *adbState);
+    });
+    int quickDisconnects = 0;
     while (g_appState.running.load()) {
-        if (!adb.init(serial)) {
-            Sleep(2000);
-            continue;
-        }
-        if (!adb.setupAudioSource(androidComponent, androidSocket, port, ns, aec, agc)) {
-            Sleep(2000);
-            continue;
-        }
-        break;
-    }
-
-    if (!g_appState.running.load()) { adb.cleanup(port); return; }
-    printf("ADB ready, entering Always Hot mode\n");
-    printf("Settings:\n");
-    printf("  Gain = %.2fx\n", g_appState.config.gain);
-    printf("  Android HW: NS=%d AEC=%d AGC=%d\n", ns, aec, agc);
-    printf("  DSP: NR=%d backend=%s EQ=%d (Presence=+%.1fdB BassCut=%.1fdB) Compressor=%d\n",
-           g_appState.config.nrEnabled, g_appState.config.denoiseBackend.c_str(),
-           g_appState.config.eqEnabled,
-           g_appState.config.eqPresence, g_appState.config.eqBassCut,
-           g_appState.config.compressorEnabled);
-    fflush(stdout);
-    g_bridgeStatus.store(BRIDGE_IDLE_SLEEP, std::memory_order_relaxed);
-
-    int quickDisconnectCount = 0;
-    int connectFailCount = 0;
-    bool adbReadyOnce = true;
-    bool wasPreviouslyConnected = false;
-    uint64_t connectTick = 0;
-    BridgeRecoveryState recoveryState = BridgeRecoveryState::Healthy;
-    uint64_t nextIdleHealthTick = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
-    uint64_t nextAdbCheckTick = 0;
-    uint64_t lastAdbLostLogTick = 0;
-    uint64_t adbLostDelayMs = ADB_LOST_RETRY_MIN_MS;
-
-    auto enterAdbLost = [&](const char* reason) {
-        uint64_t now = GetTickCount64();
-        if (recoveryState != BridgeRecoveryState::AdbLost) {
-            printf("[Bridge] ADB lost: %s\n", reason);
-            fflush(stdout);
-        }
-        recoveryState = BridgeRecoveryState::AdbLost;
-        g_bridgeStatus.store(BRIDGE_ADB_LOST, std::memory_order_relaxed);
-        nextAdbCheckTick = now + adbLostDelayMs;
-        lastAdbLostLogTick = now;
-        socketClient.disconnect();
-        requestDenoiseReset();
-        g_streaming.store(false);
-        g_micStreaming.store(false);
-        if (g_appState.trayIcon) g_appState.trayIcon->updateIcon(false, false);
-    };
-
-    auto recoverAdb = [&](const char* reason) -> bool {
-        printf("[Bridge] Recovering ADB: %s\n", reason);
-        fflush(stdout);
-        recoveryState = BridgeRecoveryState::Recovering;
-        g_bridgeStatus.store(BRIDGE_RECOVERING, std::memory_order_relaxed);
-
-        if (!adb.init(serial)) {
-            enterAdbLost("adb init failed during recovery");
-            return false;
-        }
-        if (!adb.setupAudioSource(androidComponent, androidSocket, port, ns, aec, agc)) {
-            enterAdbLost("setupAudioSource failed during recovery");
-            return false;
-        }
-        if (!adb.verifyForward(port, remoteSocket)) {
-            enterAdbLost("forward verification failed during recovery");
-            return false;
-        }
-
-        recoveryState = BridgeRecoveryState::Healthy;
-        adbReadyOnce = true;
-        connectFailCount = 0;
-        quickDisconnectCount = 0;
-        adbLostDelayMs = ADB_LOST_RETRY_MIN_MS;
-        nextIdleHealthTick = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
-        printf("[Bridge] ADB recovered and forward verified\n");
-        fflush(stdout);
-        return true;
-    };
-
-    auto pollAdbLost = [&]() {
-        uint64_t now = GetTickCount64();
-        if (now < nextAdbCheckTick) return;
-
-        if (adb.isDeviceOnline(serial)) {
-            adbLostDelayMs = ADB_LOST_RETRY_MIN_MS;
-            recoverAdb("device online");
-            return;
-        }
-
-        if (now - lastAdbLostLogTick >= ADB_LOST_LOG_MS) {
-            printf("[Bridge] waiting for ADB device...\n");
-            fflush(stdout);
-            lastAdbLostLogTick = now;
-        }
-        nextAdbCheckTick = now + adbLostDelayMs;
-        if (adbLostDelayMs < ADB_LOST_RETRY_MAX_MS) {
-            adbLostDelayMs += 1000;
-            if (adbLostDelayMs > ADB_LOST_RETRY_MAX_MS) {
-                adbLostDelayMs = ADB_LOST_RETRY_MAX_MS;
-            }
-        }
-    };
-
-    while (g_appState.running.load()) {
-        if (recoveryState == BridgeRecoveryState::AdbLost) {
-            pollAdbLost();
-            Sleep(200);
-            continue;
-        }
-
-        if (!g_appState.alwaysHot.load(std::memory_order_relaxed) &&
-            g_appState.demandMode.load(std::memory_order_relaxed) &&
-            !g_appState.micRequested.load(std::memory_order_relaxed)) {
-            g_bridgeStatus.store(BRIDGE_IDLE_SLEEP, std::memory_order_relaxed);
-            uint64_t now = GetTickCount64();
-            if (adbReadyOnce && now >= nextIdleHealthTick) {
-                nextIdleHealthTick = now + IDLE_HEALTH_CHECK_MS;
-                if (!adb.isDeviceOnline(serial)) {
-                    enterAdbLost("idle health check found device offline");
-                } else if (!adb.verifyForward(port, remoteSocket)) {
-                    printf("[Bridge] idle health check found missing forward\n");
-                    fflush(stdout);
-                    recoverAdb("idle forward missing");
-                } else if (adb.checkAudioSourceLiveness(androidComponent, androidSocket) ==
-                           adb_helpers::SourceLiveness::Dead) {
-                    printf("[Bridge] idle health check found Android source dead\n");
-                    fflush(stdout);
-                    recoverAdb("idle android source dead");
-                }
-            }
-            Sleep(200);
+        if (!adbState->forwardPrepared.load() ||
+            (!g_appState.alwaysHot.load(std::memory_order_relaxed) &&
+             g_appState.demandMode.load(std::memory_order_relaxed) &&
+             !g_appState.micRequested.load(std::memory_order_relaxed))) {
+            g_bridgeStatus.store(adbState->status.load(), std::memory_order_relaxed);
+            Sleep(100);
             continue;
         }
 
@@ -342,48 +261,21 @@ void audioBridgeThread() {
             LARGE_INTEGER qpcFreq, t0, t1;
             QueryPerformanceFrequency(&qpcFreq);
             QueryPerformanceCounter(&t0);
-            if (const auto linked = socketClient.connect(host, port); !linked) {
-                connectFailCount++;
-                printf("[Bridge] connect fail #%d (%s)\n", connectFailCount,
-                    describe(linked.error()).c_str());
+            if (const auto linked = socketClient.connect(cfg.host, cfg.port); !linked) {
+                printf("[Bridge] connect failed (%s)\n", describe(linked.error()).c_str());
                 fflush(stdout);
-                if (!adb.isDeviceOnline(serial)) {
-                    enterAdbLost("connect failed and ADB device is offline");
-                    Sleep(200);
-                    continue;
-                }
-                if (connectFailCount == 1 && adbReadyOnce) {
-                    printf("[Bridge] first fail after connection, refreshing ADB forward\n");
-                    fflush(stdout);
-                    if (!adb.refreshForward(port, remoteSocket)) {
-                        recoverAdb("forward refresh failed");
-                    }
-                }
-                if (connectFailCount >= 3) {
-                    printf("[Bridge] 3 consecutive connect fails, full reset\n");
-                    fflush(stdout);
-                    recoverAdb("3 consecutive connect fails");
-                    connectFailCount = 0;
-                }
+                adbState->repairRequested.store(true);
                 Sleep(200);
                 continue;
             }
-            connectFailCount = 0;
-            wasPreviouslyConnected = true;
-            recoveryState = BridgeRecoveryState::Healthy;
-            nextIdleHealthTick = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
-            g_bridgeStatus.store(BRIDGE_STREAMING, std::memory_order_relaxed);
             QueryPerformanceCounter(&t1);
             double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)qpcFreq.QuadPart;
             printf("Socket connected (%.2fms)\n", ms);
             fflush(stdout);
-            connectTick = GetTickCount64();
             requestDenoiseReset();
-            g_streaming.store(true);
-            g_micStreaming.store(true);
+            adbState->socketConnected.store(true);
             if (g_appState.trayIcon) {
-                bool dm = g_appState.demandMode.load(std::memory_order_relaxed);
-                g_appState.trayIcon->updateIcon(!dm, true);
+                g_appState.trayIcon->updateIcon(false, true);
             }
         }
 
@@ -391,7 +283,8 @@ void audioBridgeThread() {
         int idleCount = 0;
         int staleCount = 0;
         bool wasIdle = true;
-        uint64_t sessionBlocks = 0;
+        bool hasAudio = false;
+        const auto connectedAt = GetTickCount64();
 
         while (g_appState.running.load()) {
             if (!socketClient.isConnected()) break;
@@ -401,6 +294,7 @@ void audioBridgeThread() {
                 if (staleCount > 90) {
                     printf("Socket stalled (9s), reconnecting\n");
                     fflush(stdout);
+                    adbState->repairRequested.store(true);
                     break;
                 }
                 continue;
@@ -418,7 +312,7 @@ void audioBridgeThread() {
                 fflush(stdout);
                 break;
             }
-            sessionBlocks++;
+            hasAudio = true;
             g_sourceBlocksReceived.fetch_add(1, std::memory_order_relaxed);
 
             bool micRequested = g_appState.micRequested.load(std::memory_order_relaxed);
@@ -429,7 +323,6 @@ void audioBridgeThread() {
             if (!effectiveActive) {
                 g_sourceBlocksDiscarded.fetch_add(1, std::memory_order_relaxed);
                 if (!wasIdle) requestDenoiseReset();
-                g_micStreaming.store(false);
                 g_bridgeStatus.store(BRIDGE_IDLE_HOT, std::memory_order_relaxed);
                 if (g_appState.trayIcon && !wasIdle) g_appState.trayIcon->updateIcon(false, true);
                 idleCount++;
@@ -440,17 +333,12 @@ void audioBridgeThread() {
                 if (!g_appState.alwaysHot.load(std::memory_order_relaxed) && idleCount > 500) {
                     printf("Idle 5s, disconnecting socket\n");
                     fflush(stdout);
-                    socketClient.disconnect();
-                    g_streaming.store(false);
-                    g_micStreaming.store(false);
-                    if (g_appState.trayIcon) g_appState.trayIcon->updateIcon(false, false);
                     break;
                 }
                 continue;
             }
 
             idleCount = 0;
-            g_micStreaming.store(true);
             g_bridgeStatus.store(BRIDGE_STREAMING, std::memory_order_relaxed);
             if (g_appState.trayIcon && wasIdle) g_appState.trayIcon->updateIcon(true, true);
 
@@ -485,39 +373,30 @@ void audioBridgeThread() {
 
         socketClient.disconnect();
         requestDenoiseReset();
-        g_streaming.store(false);
-        g_micStreaming.store(false);
+        adbState->socketConnected.store(false);
         if (g_appState.trayIcon) {
             g_appState.trayIcon->updateIcon(false, false);
         }
         printf("[Bridge] inner loop exited, will retry outer loop\n");
         fflush(stdout);
 
-        if (connectTick > 0) {
-            uint64_t elapsed = GetTickCount64() - connectTick;
-            if (elapsed < 3000) {
-                quickDisconnectCount++;
-                printf("Quick disconnect (%llums, blocks=%llu), count=%d\n",
-                       (unsigned long long)elapsed, (unsigned long long)sessionBlocks, quickDisconnectCount);
-            } else {
-                quickDisconnectCount = 0;
-            }
-            connectTick = 0;
-        }
-
-        if (quickDisconnectCount >= 3 ||
-            (quickDisconnectCount >= 1 && sessionBlocks == 0 &&
-             adb.checkAudioSourceLiveness(androidComponent, androidSocket) == adb_helpers::SourceLiveness::Dead)) {
-            printf("Android source down on quick disconnect, recovering\n");
-            fflush(stdout);
-            if (!adb.isDeviceOnline(serial)) enterAdbLost("quick disconnects and ADB device is offline");
-            else recoverAdb("android source dead on quick disconnect");
-            quickDisconnectCount = 0;
+        if (GetTickCount64() - connectedAt < 3000) ++quickDisconnects;
+        else quickDisconnects = 0;
+        if ((!hasAudio || quickDisconnects >= 3) && g_appState.running.load()) {
+            adbState->repairRequested.store(true);
+            quickDisconnects = 0;
+            Sleep(100);
         }
     }
 
+    adbWorker.request_stop();
     socketClient.disconnect();
-    adb.cleanup(port);
+    if (WaitForSingleObject(adbWorker.native_handle(), 1500) == WAIT_OBJECT_0) {
+        adbWorker.join();
+    } else {
+        fprintf(stderr, "[ADB] Worker did not stop within 1.5s; leaving it to finish independently\n");
+        adbWorker.detach();
+    }
 }
 
 int main(int argc, char* argv[]) {

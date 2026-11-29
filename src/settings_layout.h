@@ -22,6 +22,8 @@
 
 namespace settings {
 
+void setDynamicControlText(HWND control, const char* text);
+
 // How a text widget paints its background. The window asks this in
 // WM_CTLCOLORSTATIC instead of keeping a parallel list of handles.
 enum class TextRole : int {

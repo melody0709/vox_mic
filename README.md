@@ -13,6 +13,12 @@ Android Phone Mic -> [VoxMic Source App] -> ADB -> This Program -> VB-CABLE -> W
                                     [DSP] RNNoise/DPDFNet -> HPF -> EQ -> Comp -> Limiter
 ```
 
+## v0.7.5 Demand Mode reliability
+
+ADB checks and recovery run separately from the Windows audio connection. The Android source reuses a stopped recorder across connections, falls back to its permission screen when headless startup cannot establish a listener, and restricts external service commands to callers with Android's `DUMP` permission.
+
+Your voice input app handles CapsLock. VoxMic reacts when the app starts capturing from `CABLE Output`. For an intermittent miss, enable Debug Console and compare `[Demand] requested=1` with `[DetectLatency]`. The first records a Windows capture request. The second records the first source block accepted for that request.
+
 ## v0.7.2 Android Persistence, Headless Recovery & Magisk Module
 
 Hardened both Android and Windows sides against background kills under heavy memory pressure: `RecordService` now runs `START_STICKY` with persisted NS/AEC/AGC preferences, retries `LocalServerSocket` binds and `AudioRecord` mic contention cleanly, and exposes an exported headless service entry so Windows `voxmic.exe` starts/recovers it via `am start-foreground-service` without popping up an Activity. In Demand Mode, idle health checks now verify Android socket/service liveness and auto-recover dead sources proactively. For rooted devices, `scripts/package_magisk.ps1` packages a release-signed Magisk module (`voxmic-source-magisk-v0.7.2.zip`) mounting `VoxMic Source` under `/system/priv-app/` with `android:persistent="true"` (`oom_score_adj=-800`).
@@ -60,7 +66,7 @@ Fixed the Denoise Backend status label so switching between RNNoise and DPDFNet 
 |---------|-------------|
 | **Event-driven Monitor** | `IAudioSessionNotification` + `IAudioSessionEvents` callbacks, zero polling, zero COM overhead |
 | **Demand Mode toggle** | Tray context menu controls on-demand activation, persisted to registry |
-| **Socket on-demand connection** | When Always Hot OFF, idle 5s disconnects socket, Android AudioRecord stops, zero power draw; reconnect in 0.3-0.8ms |
+| **Socket on-demand connection** | When Always Hot OFF, idle 5s disconnects socket, Android AudioRecord stops capturing; reconnect in 0.3-0.8ms |
 | **Always Hot toggle** | Tray context menu controls socket keep-alive, persisted to registry |
 | **On-demand activation latency** | ~200ms cold start, event-driven instant detection |
 | **Idle CPU 0-0.1%** | Event-driven + DSP on-demand bypass, on par with Python version |
@@ -111,7 +117,7 @@ The vendored payload contains the sherpa-onnx C API header, three Windows x64 ru
 ```cmd
 cd android_app
 .\gradlew.bat assembleDebug --no-daemon --console=plain
-adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.2.apk"
+adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.5.apk"
 ```
 
 For rooted devices (Magisk), a persistent `/system/priv-app` module can also be packaged after `assembleRelease`:

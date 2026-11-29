@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
@@ -17,6 +18,8 @@ public class MainActivity extends Activity {
     private boolean mNsEnabled = true;
     private boolean mAecEnabled = true;
     private boolean mAgcEnabled = true;
+    private boolean handledLaunch;
+    private boolean permissionResultReady;
 
     private static String[] requiredPermissions() {
         ArrayList<String> list = new ArrayList<>();
@@ -45,11 +48,22 @@ public class MainActivity extends Activity {
         mNsEnabled = launchIntent.getBooleanExtra("ns_enabled", true);
         mAecEnabled = launchIntent.getBooleanExtra("aec_enabled", true);
         mAgcEnabled = launchIntent.getBooleanExtra("agc_enabled", true);
+    }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) return;
+        if (permissionResultReady) {
+            permissionResultReady = false;
+            startRecordingService();
+            return;
+        }
+        if (handledLaunch) return;
+        handledLaunch = true;
         String[] perms = missingPermissions();
         if (perms.length == 0) {
-            RecordService.start(this, mNsEnabled, mAecEnabled, mAgcEnabled);
-            finish();
+            startRecordingService();
         } else {
             ActivityCompat.requestPermissions(this, perms, 0);
         }
@@ -58,8 +72,21 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
-        if (missingPermissions().length == 0) {
-            RecordService.start(this, mNsEnabled, mAecEnabled, mAgcEnabled);
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 0) {
+            if (hasWindowFocus()) startRecordingService();
+            else permissionResultReady = true;
+        }
+    }
+
+    private void startRecordingService() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            try {
+                RecordService.start(this, mNsEnabled, mAecEnabled, mAgcEnabled);
+            } catch (SecurityException | IllegalStateException e) {
+                Log.w(App.TAG, "Could not start the microphone service", e);
+            }
         }
         finish();
     }

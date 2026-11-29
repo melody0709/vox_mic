@@ -637,20 +637,19 @@ const std::vector<HWND>& Layout::pageWidgets(int page) const {
     return m_pageWidgets[page];
 }
 
-// Showing a page and invalidating it are one operation here, deliberately.
-//
-// ShowWindow on the *parent* does not queue WM_PAINT for children whose own
-// visibility never changed - and every page widget is created WS_VISIBLE, so a
-// window shown from the tray came up with a painted background and unpainted
-// children: a white client area that only filled in once the mouse drew a
-// repaint out of the system. Making the invalidation explicit removes the
-// dependency on that side effect.
-//
-// Toggle every widget first, invalidate once at the end. Interleaving the two
-// paints a widget before the page under it has been erased, and that erase then
-// lands on top of it: the page looks blank with every control in it visible.
-// RDW_ALLCHILDREN is what draws those controls; RDW_ERASE is what wipes the
-// previous page's text, without which a switch leaves it as a ghost.
+void setDynamicControlText(HWND control, const char* text) {
+    if (!control || !text) return;
+    char current[512] = {};
+    GetWindowTextA(control, current, static_cast<int>(sizeof(current)));
+    if (lstrcmpA(current, text) == 0) return;
+
+    SetWindowTextA(control, text);
+    if (IsWindowVisible(control)) {
+        RedrawWindow(control, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+}
+
+// Invalidate both the page background and the now-visible controls after toggling visibility.
 void Layout::showPage(int page) {
     for (int p = 0; p < static_cast<int>(m_pageWidgets.size()); ++p) {
         const bool visible = (p == page);

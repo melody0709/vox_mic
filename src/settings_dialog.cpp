@@ -140,30 +140,6 @@ static void setControlTextIfChanged(HWND hControl, const char* text) {
     }
 }
 
-// Same as above, but also clears the stale text out of the surface behind it.
-// A static that is not visible gets no WM_PAINT, so shrinking a string can
-// leave the tail of the old one on the page - visible only later, when that
-// page is switched to. Everything whose text changes at runtime comes here.
-static void setDynamicControlText(HWND hControl, const char* text) {
-    if (!hControl || !text) return;
-
-    char current[512] = {};
-    GetWindowTextA(hControl, current, static_cast<int>(sizeof(current)));
-    if (std::strcmp(current, text) == 0) return;
-
-    // Hidden windows must have the redraw suppressed, not performed: with it
-    // on the paint is clipped away and the stale pixels stay.
-    const bool visible = IsWindowVisible(hControl) != FALSE;
-    if (!visible) SendMessageA(hControl, WM_SETREDRAW, FALSE, 0);
-    SetWindowTextA(hControl, text);
-    if (!visible) {
-        SendMessageA(hControl, WM_SETREDRAW, TRUE, 0);
-        return;
-    }
-    RedrawWindow(hControl, nullptr, nullptr,
-        RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
-}
-
 static void updateDirtyUi(HWND hWnd) {
     SettingsDialogData* pData = (SettingsDialogData*)GetWindowLongPtrA(
         hWnd, GWLP_USERDATA);
@@ -292,7 +268,7 @@ static void updateProcessingChainUi(HWND hWnd) {
         eqEnabled ? "On" : "Off",
         compressorEnabled ? "On" : "Off");
 
-    setDynamicControlText(pData->hDspChainStatus, chainText);
+    settings::setDynamicControlText(pData->hDspChainStatus, chainText);
 }
 
 // The backend status line is drawn in the engine's state colour, so it reads
@@ -367,7 +343,7 @@ static void updateDenoiseBackendUi(HWND hWnd) {
         statusText = "DPDFNet is ready; it will take effect at the next audio block.";
     }
 
-    setDynamicControlText(status, statusText);
+    settings::setDynamicControlText(status, statusText);
 
     updateProcessingChainUi(hWnd);
 }
@@ -382,7 +358,7 @@ static void updateSliderLabel(HWND hWnd, const settings::FieldSpec& field) {
     char buf[32];
     snprintf(buf, sizeof(buf), field.slider.fmt,
              static_cast<double>(pos * field.slider.scale));
-    setDynamicControlText(GetDlgItem(hWnd, field.valueId), buf);
+    settings::setDynamicControlText(GetDlgItem(hWnd, field.valueId), buf);
 }
 
 static void loadAllUiFromConfig(HWND hWnd, const Config* cfg) {
@@ -746,15 +722,15 @@ static void refreshStartupRegistrationControl(HWND hWnd) {
         state.registered ? BST_CHECKED : BST_UNCHECKED, 0);
 
     if (!state.Succeeded()) {
-        setDynamicControlText(hHint, "Unable to read Windows startup settings.");
+        settings::setDynamicControlText(hHint, "Unable to read Windows startup settings.");
         return;
     }
     if (state.registered && !state.pointsToCurrentExecutable) {
-        setDynamicControlText(hHint,
+        settings::setDynamicControlText(hHint,
             "Another VoxMic copy is registered; save to update it.");
         return;
     }
-    setDynamicControlText(hHint,
+    settings::setDynamicControlText(hHint,
         "Registers this copy in Windows startup.");
 }
 
@@ -763,7 +739,7 @@ static void resetStartupRegistrationUiToDefault(HWND hWnd) {
     HWND hHint = GetDlgItem(hWnd, IDC_LABEL_STARTUP_HINT);
     if (!hCheck || !hHint) return;
     SendMessageA(hCheck, BM_SETCHECK, BST_UNCHECKED, 0);
-    setDynamicControlText(hHint,
+    settings::setDynamicControlText(hHint,
         "Startup registration will be disabled when you apply these defaults.");
 }
 

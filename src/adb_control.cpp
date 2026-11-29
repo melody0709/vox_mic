@@ -3,9 +3,12 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <sstream>
 
-std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeoutMs) {
+std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeoutMs,
+                               std::stop_token stop) {
+    if (stop.stop_requested()) return "[CANCELLED]";
     HANDLE hRead, hWrite;
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
     if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return "";
@@ -38,7 +41,8 @@ std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeout
 
     while (true) {
         DWORD available = 0;
-        while (PeekNamedPipe(hRead, NULL, 0, NULL, &available, NULL) && available > 0) {
+        while (!stop.stop_requested() && (timeoutMs == 0 || GetTickCount() - startTick < timeoutMs) &&
+               PeekNamedPipe(hRead, NULL, 0, NULL, &available, NULL) && available > 0) {
             DWORD toRead = available < sizeof(buf) - 1 ? available : (DWORD)sizeof(buf) - 1;
             if (!ReadFile(hRead, buf, toRead, &bytesRead, NULL) || bytesRead == 0) break;
             buf[bytesRead] = '\0';
@@ -46,7 +50,7 @@ std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeout
             available = 0;
         }
 
-        DWORD wait = WaitForSingleObject(pi.hProcess, 50);
+        DWORD wait = WaitForSingleObject(pi.hProcess, 20);
         if (wait == WAIT_OBJECT_0) {
             while (PeekNamedPipe(hRead, NULL, 0, NULL, &available, NULL) && available > 0) {
                 DWORD toRead = available < sizeof(buf) - 1 ? available : (DWORD)sizeof(buf) - 1;
@@ -58,10 +62,12 @@ std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeout
             break;
         }
 
-        if (timeoutMs > 0 && GetTickCount() - startTick >= timeoutMs) {
+        if (stop.stop_requested() || (timeoutMs > 0 && GetTickCount() - startTick >= timeoutMs)) {
             timedOut = true;
             TerminateProcess(pi.hProcess, 1);
-            WaitForSingleObject(pi.hProcess, 1000);
+            if (WaitForSingleObject(pi.hProcess, 100) != WAIT_OBJECT_0) {
+                fprintf(stderr, "[ADB] Terminated command did not exit before deadline\n");
+            }
             break;
         }
     }
@@ -69,20 +75,22 @@ std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeout
     CloseHandle(hRead);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-    if (timedOut) {
+    if (stop.stop_requested()) {
+        result += "\n[CANCELLED]\n";
+    } else if (timedOut) {
         result += "\n[TIMEOUT]\n";
     }
     return result;
 }
 
 bool ADBControl::isADBExists() const {
-    std::string result = runCommandNoWindow("adb version");
+    std::string result = runCommandNoWindow("adb version", 1000, m_stop);
     return result.find("Android Debug Bridge") != std::string::npos;
 }
 
 std::vector<std::string> ADBControl::getDevices() const {
     std::vector<std::string> devices;
-    std::string result = runCommandNoWindow("adb devices");
+    std::string result = runCommandNoWindow("adb devices", 1000, m_stop);
     std::istringstream stream(result);
     std::string line;
     bool first = true;
@@ -119,129 +127,77 @@ const std::string& ADBControl::selectedSerial() const {
     return m_serial;
 }
 
-bool ADBControl::startApp(const std::string& component, bool ns, bool aec, bool agc) {
-    std::string prefix = "adb";
-    if (!m_serial.empty()) {
-        prefix += " -s " + m_serial;
-    }
+std::string ADBControl::commandPrefix() const {
+    if (m_serial.empty()) return "adb";
+    return "adb -s " + m_serial;
+}
+
+bool ADBControl::startApp(const std::string& component, bool ns, bool aec, bool agc,
+                          bool headless, unsigned long timeoutMs) const {
     const std::string extras =
         std::string(" --ez ns_enabled ") + (ns ? "true" : "false") +
         " --ez aec_enabled " + (aec ? "true" : "false") +
         " --ez agc_enabled " + (agc ? "true" : "false");
-
-    const std::string serviceComp = adb_helpers::deriveVoxMicServiceComponent(component);
-    if (!serviceComp.empty()) {
-        const std::string svcCmd = prefix +
-            " shell am start-foreground-service -n " + serviceComp +
-            " -a com.voxmic.source.RECORD" + extras;
-        const std::string svcResult = runCommandNoWindow(svcCmd);
-        if (!adb_helpers::isServiceStartFailureOutput(svcResult)) {
-            printf("Android foreground service started headlessly (%s)\n", serviceComp.c_str());
-            fflush(stdout);
-            return true;
-        }
-        printf("WARNING: Headless service start failed, falling back to Activity (%s): %s\n",
-               component.c_str(), svcResult.c_str());
-        fflush(stdout);
-    }
-
-    const std::string cmd = prefix + " shell am start -n " + component + extras;
-    const std::string result = runCommandNoWindow(cmd);
-    return !adb_helpers::hasAdbErrorOutput(result);
+    const auto command = commandPrefix() + (headless
+        ? " shell am start-foreground-service -n " + adb_helpers::deriveVoxMicServiceComponent(component)
+            + " -a com.voxmic.source.RECORD"
+        : " shell am start -n " + component);
+    const auto result = runCommandNoWindow(command + extras, timeoutMs, m_stop);
+    if (!adb_helpers::isServiceStartFailureOutput(result)) return true;
+    printf("[ADB] Android %s start failed: %s\n", headless ? "service" : "Activity", result.c_str());
+    fflush(stdout);
+    return false;
 }
 
 adb_helpers::SourceLiveness ADBControl::checkAudioSourceLiveness(
-    const std::string& component, const std::string& remoteSocket) const {
-    std::string socketName = remoteSocket;
-    constexpr const char* kPrefix = "localabstract:";
-    if (socketName.rfind(kPrefix, 0) == 0) {
-        socketName = socketName.substr(std::char_traits<char>::length(kPrefix));
-    }
-    const std::string pkg = adb_helpers::extractPackageName(component);
+    const std::string& component, const std::string& socketName, unsigned long timeoutMs) const {
+    const auto pkg = adb_helpers::extractPackageName(component);
     if (!adb_helpers::isSafeShellToken(socketName) || !adb_helpers::isSafeShellToken(pkg)) {
         return adb_helpers::SourceLiveness::Unknown;
     }
 
-    std::string cmd = "adb";
-    if (!m_serial.empty()) {
-        cmd += " -s " + m_serial;
+    std::string socketPattern;
+    for (char c : socketName) {
+        if (c == '.') socketPattern += "[.]";
+        else socketPattern += c;
     }
-    if (pkg == "com.voxmic.source") {
-        cmd += " shell \"if head -n 1 /proc/net/unix >/dev/null 2>&1; then "
-               "grep -qE '@" + socketName + "$' /proc/net/unix && echo ALIVE || echo DEAD; "
-               "else dumpsys activity services " + pkg + " | sed -n '/active services:/,$p' | grep -q RecordService && echo ALIVE || echo DEAD; fi\"";
-    } else {
-        cmd += " shell \"if head -n 1 /proc/net/unix >/dev/null 2>&1; then "
-               "grep -qE '@" + socketName + "$' /proc/net/unix && echo ALIVE || echo DEAD; "
-               "else pidof " + pkg + " >/dev/null 2>&1 && echo ALIVE || echo DEAD; fi\"";
+    // /proc/net/unix also lists connected sockets; require a stream listener.
+    auto cmd = commandPrefix() +
+        " shell \"if head -n 1 /proc/net/unix >/dev/null 2>&1; then "
+        "grep -qE ' 00010000 +0001 +01 +[0-9]+ +@" + socketPattern +
+        "$' /proc/net/unix; case $? in 0) echo ALIVE;; 1) echo DEAD;; esac; "
+        "else ";
+    if (pkg == "com.voxmic.source" && socketName == "voxmicsource") {
+        cmd += "dumpsys activity service com.voxmic.source/.RecordService; ";
     }
-    const std::string result = runCommandNoWindow(cmd, 3000);
-    return adb_helpers::parseSourceAliveOutput(result);
+    cmd += "echo UNSUPPORTED; fi\"";
+    return adb_helpers::parseSourceAliveOutput(runCommandNoWindow(cmd, timeoutMs, m_stop));
 }
 
 bool ADBControl::createForward(int port, const std::string& remoteSocket) {
-    removeForward(port);
-
-    std::string cmd = "adb";
-    if (!m_serial.empty()) {
-        cmd += " -s " + m_serial;
-    }
-    cmd += " forward tcp:" + std::to_string(port) + " " + remoteSocket;
-    std::string result = runCommandNoWindow(cmd);
+    if (verifyForward(port, remoteSocket)) return true;
+    const auto cmd = commandPrefix() + " forward tcp:" + std::to_string(port) + " " + remoteSocket;
+    const auto result = runCommandNoWindow(cmd, 1000, m_stop);
     if (adb_helpers::hasAdbErrorOutput(result)) {
-        printf("ERROR: adb forward failed: %s\n", result.c_str());
+        printf("[ADB] Forward failed: %s\n", result.c_str());
         fflush(stdout);
         return false;
     }
     return verifyForward(port, remoteSocket);
 }
 
-bool ADBControl::removeForward(int port) {
-    std::string cmd = "adb";
-    if (!m_serial.empty()) {
-        cmd += " -s " + m_serial;
-    }
-    cmd += " forward --remove tcp:" + std::to_string(port);
-    runCommandNoWindow(cmd);
-    return true;
-}
-
-bool ADBControl::refreshForward(int port, const std::string& remoteSocket) {
-    removeForward(port);
-    std::string cmd = "adb";
-    if (!m_serial.empty()) {
-        cmd += " -s " + m_serial;
-    }
-    cmd += " forward tcp:" + std::to_string(port) + " " + remoteSocket;
-    std::string result = runCommandNoWindow(cmd);
-    if (adb_helpers::hasAdbErrorOutput(result)) {
-        printf("ERROR: adb forward refresh failed: %s\n", result.c_str());
-        fflush(stdout);
-        return false;
-    }
-    if (!verifyForward(port, remoteSocket)) {
-        printf("ERROR: ADB forward refresh could not be verified\n");
-        fflush(stdout);
-        return false;
-    }
-    printf("ADB forward refreshed: tcp:%d -> %s\n", port, remoteSocket.c_str());
-    fflush(stdout);
-    return true;
-}
-
 bool ADBControl::verifyForward(int port, const std::string& remoteSocket) const {
-    std::string result = runCommandNoWindow("adb forward --list");
+    const auto result = runCommandNoWindow("adb forward --list", 1000, m_stop);
     if (adb_helpers::hasAdbErrorOutput(result)) return false;
 
-    std::istringstream stream(result);
+    std::istringstream entries(result);
+    const auto tcp = "tcp:" + std::to_string(port);
     std::string line;
-    std::string tcp = "tcp:" + std::to_string(port);
-    while (std::getline(stream, line)) {
-        if (!m_serial.empty() && line.find(m_serial) == std::string::npos) continue;
-        if (line.find(tcp) != std::string::npos &&
-            line.find(remoteSocket) != std::string::npos) {
-            return true;
-        }
+    while (std::getline(entries, line)) {
+        std::istringstream entry(line);
+        std::string serial, local, remote;
+        if (entry >> serial >> local >> remote &&
+            serial == m_serial && local == tcp && remote == remoteSocket) return true;
     }
     return false;
 }
@@ -280,37 +236,56 @@ bool ADBControl::init(const std::string& preferredSerial) {
     return true;
 }
 
-bool ADBControl::setupAudioSource(const std::string& androidComponent,
-                                    const std::string& androidSocket,
-                                    int port,
-                                    bool ns, bool aec, bool agc) {
-    if (!startApp(androidComponent, ns, aec, agc)) {
-        printf("ERROR: Failed to start Android app (%s)\n", androidComponent.c_str());
-        return false;
-    }
-    printf("Android app started (NS=%d AEC=%d AGC=%d)\n", ns, aec, agc);
+std::expected<ADBControl::Listener, AppError> ADBControl::setupAudioSource(const std::string& androidComponent,
+    const std::string& androidSocket, int port, bool ns, bool aec, bool agc) {
+    using adb_helpers::SourceLiveness;
+    const auto startupDeadline = GetTickCount64() + 7000;
+    auto startAndWait = [&](bool headless) {
+        const auto start = GetTickCount64();
+        const auto deadline = std::min(startupDeadline, start + 3500);
+        if (start >= deadline || !startApp(androidComponent, ns, aec, agc, headless,
+                static_cast<unsigned long>(std::min<uint64_t>(1500, deadline - start)))) {
+            return SourceLiveness::Unknown;
+        }
+        auto state = SourceLiveness::Unknown;
+        while (!m_stop.stop_requested()) {
+            const auto now = GetTickCount64();
+            if (now >= deadline) break;
+            state = checkAudioSourceLiveness(androidComponent, androidSocket,
+                static_cast<unsigned long>(std::min<uint64_t>(500, deadline - now)));
+            if (state == SourceLiveness::Alive || state == SourceLiveness::Unsupported) break;
+            const auto checkedAt = GetTickCount64();
+            if (checkedAt >= deadline) break;
+            Sleep(static_cast<DWORD>(std::min<uint64_t>(100, deadline - checkedAt)));
+        }
+        return state;
+    };
 
-    // Poll briefly for the remote abstract socket to come up instead of
-    // unconditionally blocking 1500ms when a persistent process is already warm.
-    for (int i = 0; i < 6; ++i) {
-        Sleep(250);
-        if (checkAudioSourceLiveness(androidComponent, androidSocket) ==
-            adb_helpers::SourceLiveness::Alive) {
-            break;
+    auto state = SourceLiveness::Unknown;
+    if (!adb_helpers::deriveVoxMicServiceComponent(androidComponent).empty()) {
+        state = startAndWait(true);
+        if (state != SourceLiveness::Alive) {
+            printf("[ADB] Headless listener unavailable, using Activity: %s\n", androidComponent.c_str());
         }
     }
-
-    std::string remoteSocket = "localabstract:" + androidSocket;
-    if (!createForward(port, remoteSocket)) {
-        printf("ERROR: Failed to create ADB forward\n");
-        return false;
+    if (state != SourceLiveness::Alive && !m_stop.stop_requested()) state = startAndWait(false);
+    if (m_stop.stop_requested() ||
+        (state != SourceLiveness::Alive && state != SourceLiveness::Unsupported)) {
+        return std::unexpected(AppError::make(AppErrorCode::unavailable,
+            "Android audio source not ready: " + androidSocket));
     }
-    printf("ADB forward ready: tcp:%d -> %s\n", port, remoteSocket.c_str());
-
-    return true;
+    if (!createForward(port, "localabstract:" + androidSocket)) {
+        return std::unexpected(AppError::make(AppErrorCode::io,
+            "ADB forward not verified on tcp:" + std::to_string(port)));
+    }
+    printf("[ADB] Forward configured on tcp:%d, Android listener %s\n", port,
+           state == SourceLiveness::Alive ? "ready" : "unverified");
+    fflush(stdout);
+    return state == SourceLiveness::Alive ? Listener::Ready : Listener::Unverified;
 }
 
 void ADBControl::cleanup(int port) {
-    removeForward(port);
-    printf("ADB forward removed\n");
+    if (!m_serial.empty()) {
+        runCommandNoWindow(commandPrefix() + " forward --remove tcp:" + std::to_string(port), 500);
+    }
 }

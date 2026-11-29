@@ -2,6 +2,14 @@
 
 [简体中文](doc/zh-CN/CHANGELOG.md) | **English**
 
+## v0.7.5 (2026-11-29)
+
+- Keep ADB health checks and recovery off the Windows audio bridge so short capture requests can open an existing forward while ADB is busy.
+- Use a bounded Android startup check, confirm the listening socket, and fall back to the permission Activity when headless startup fails. Require Android's shell-level `DUMP` permission to invoke the exported recorder service.
+- Reuse the stopped Android recorder across connections and release its socket and audio resources before starting a replacement.
+- Keep status labels hidden when their Settings tab is inactive.
+- Windows and Android version `0.7.5`, Android and Magisk `versionCode=18`.
+
 ## v0.7.2 (2026-11-25)
 
 ### Android persistence, headless service recovery & Magisk module

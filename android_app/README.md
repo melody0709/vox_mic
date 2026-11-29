@@ -17,7 +17,9 @@ A high-quality version modified from [gdzx/audiosource](https://github.com/gdzx/
 | AutomaticGainControl | None | Enabled (configurable via intent/prefs) |
 | Sample rate | 44100 Hz | 48000 Hz (44100 Hz fallback) |
 | Block size | ~661 bytes | 960 bytes (480 frames, aligned with Windows `BLOCK_SIZE`) |
-| Service lifecycle | `START_NOT_STICKY`, Activity launch only | `START_STICKY` + `SharedPreferences`, exported headless `RecordService`, socket/AudioRecord retry, `android:persistent="true"` |
+| Service lifecycle | `START_NOT_STICKY`, Activity launch only | `START_STICKY` + `SharedPreferences`, headless `RecordService` guarded by `android.permission.DUMP`, listener and recorder retries, `android:persistent="true"` |
+
+Windows falls back to the app's permission screen if headless startup cannot establish a listener. Grant microphone access there on a fresh install. A disconnected client stops audio capture, and the service keeps the stopped recorder ready for the next connection.
 
 ## Build
 
@@ -34,7 +36,7 @@ Requires Android SDK (API 34) and Gradle.
 ```bash
 cd android_app
 ./gradlew assembleDebug
-# APK output: app/build/outputs/apk/debug/app-debug.apk
+# APK output: app/build/outputs/apk/debug/VoxMic_Source-v0.7.5.apk
 ```
 
 ### Option 3: Generate Gradle Wrapper

@@ -13,6 +13,12 @@ Android 手机麦克风 → [VoxMic Source App] → ADB → 本程序 → VB-CAB
                                     [DSP] RNNoise/DPDFNet → HPF → EQ → Comp → Limiter
 ```
 
+## v0.7.5 按需录音可靠性
+
+Windows 的 ADB 检查和恢复独立于音频连接。Android 端跨连接复用已停止的录音器，无界面启动无法建立监听时回到授权页面。外部调用录音服务需要 Android 的 `DUMP` 权限。
+
+CapsLock 由语音输入法处理。语音输入法开始从 `CABLE Output` 录音时，VoxMic 才开始传递音频。排查偶尔无声时，可打开调试控制台，对照 `[Demand] requested=1` 和 `[DetectLatency]`。前者表示 Windows 检测到录音请求，后者表示桥接收到并接纳了该请求的首个音频块。
+
 ## v0.7.2 Android 后台保活、无感自愈与 Magisk 常驻模块
 
 针对高内存压力下 Android 后台被杀与重连迟滞问题完成端到端加固：`RecordService` 改为 `START_STICKY` 并同步持久化 NS/AEC/AGC 配置，支持 `null intent` 系统重建；`RecordThread` 为 `LocalServerSocket` 绑定与 `AudioRecord` 抢占/异常增加退避重试和资源释放；`RecordService` 导出后，Windows 端 `voxmic.exe` 优先通过 `am start-foreground-service` 无界面拉起并支持 `DemandMode` 空闲存活探测与提前自愈。针对已 Root 设备，新增 `scripts/package_magisk.ps1`，可将 Release 签名 APK 打包为 Magisk 系统特权常驻模块（`voxmic-source-magisk-v0.7.2.zip`），挂载至 `/system/priv-app/` 并启用 `android:persistent="true"`（系统锁定 `oom_score_adj=-800`）。
@@ -111,7 +117,7 @@ build.bat --package
 ```cmd
 cd android_app
 .\gradlew.bat assembleDebug --no-daemon --console=plain
-adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.2.apk"
+adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.5.apk"
 ```
 
 对于已 Root（Magisk）设备，在完成 `assembleRelease` 后也可打包系统特权常驻模块：

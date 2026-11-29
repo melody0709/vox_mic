@@ -48,7 +48,7 @@ voxmic.exe
 | `device_enum.h/cpp` | WASAPI 设备枚举，VB-CABLE 查找 |
 | `ring_buffer.h` | 无锁 SPSC 环形缓冲区 |
 | `socket_client.h/cpp` | Winsock2 TCP 客户端 (含 waitForData) |
-| `adb_control.h/cpp` | ADB 命令、设备检测、无界面 `RecordService` 启动（含 `MainActivity` 回退）、存活探测（`adb_control_helpers.h`）、端口转发、**forward 快速刷新** (**CreateProcess + CREATE_NO_WINDOW**，无闪烁) |
+| `adb_control.h/cpp` | ADB 命令、设备检测、无界面 `RecordService` 启动（含 `MainActivity` 回退）、存活探测（`adb_control_helpers.h`）、端口转发与校验 (**CreateProcess + CREATE_NO_WINDOW**，无闪烁) |
 | `tray_icon.h/cpp` | 系统托盘 + 右键菜单 (含灰度版本号) |
 | `config.h/cpp` | config.ini 持久化 (**20 字段**) |
 | `settings_dialog.h/cpp` | **主窗口** GUI (设备/网络/App/音效/DSP/Debug，非模态持久窗口) |
@@ -121,7 +121,8 @@ voxmic.exe
 ```
 main thread:         消息泵 + SetTimer(stats, 5s)
 monitor thread:      独占 MTA COM apartment；一次性枚举 + 事件驱动发现 + 200ms 已跟踪会话 GetState 状态校准
-bridge thread:       ADB 一次性初始化 (CreateProcess NO_WINDOW) + Socket 按需连接 (idle 5s 断连, connect ~0.4ms) → g_micRequested 门控 → ring buffer push/discard
+ADB worker:          独立启动 Android 源、验证监听、维护转发与执行恢复
+bridge thread:       Socket 按需连接（空闲 5 秒断连）→ g_micRequested 门控 → ring buffer push/discard
 render thread:       事件驱动 ring buffer pop → int16→float → DspPipeline → WASAPI write
 DPDFNet worker:      带 epoch tag 的 SPSC 输入队列 → epoch-aware reset → sherpa-onnx Run() → 校验后的带 tag 输出 FIFO → 固定 480 帧；失败 worker 等待 stop；渲染线程不做 DLL/模型 I/O
 ```
@@ -158,7 +159,9 @@ Stop
 
 DSP 参数 (NR/EQ/Presence/BassCut/Comp) 仅在 Windows 端处理，不与 Android 通信。
 
-Android 端仅传递音效标志 (NS/AEC/AGC) 给 `RecordService`（优先通过 `am start-foreground-service -n com.voxmic.source/.RecordService` 无界面拉起，失败自动回退 `am start`）。`RecordService` 会将标志同步持久化到 `SharedPreferences`（`voxmic_prefs`）并返回 `START_STICKY` 以保留系统重启配置；`RecordThread` 对 `LocalServerSocket` 绑定与 `AudioRecord` 抢占/异常进行重试，Windows 端 `DemandMode` 空闲健康检查也会通过 `checkAudioSourceLiveness()` 主动发现并重建失效的 Android 源。
+Windows 的 ADB 线程向 `RecordService` 传递 NS/AEC/AGC。外部调用导出的服务需持有 Android 的 `DUMP` 权限。Windows 通过 `/proc/net/unix` 或服务诊断输出确认监听状态，无界面启动失败时回退到 `MainActivity`。不支持监听探测的旧版源会显示为待验证，收到 PCM 后才确认音频可用。
+
+`RecordService` 使用 `START_STICKY`，从 `SharedPreferences` 恢复音效配置。`RecordThread` 管理监听 socket、连接、录音器和音效。断开时停止采集，保留已停止的录音器供下次连接使用。资源释放完成后，服务才启动替代线程。
 
 ## 可选 DPDFNet 运行载荷
 

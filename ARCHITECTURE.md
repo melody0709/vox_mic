@@ -48,7 +48,7 @@ voxmic.exe
 | `device_enum.h/cpp` | WASAPI device enumeration, VB-CABLE lookup |
 | `ring_buffer.h` | Lock-free SPSC ring buffer |
 | `socket_client.h/cpp` | Winsock2 TCP client (includes waitForData) |
-| `adb_control.h/cpp` | ADB commands, device detection, headless `RecordService` launch (with `MainActivity` fallback), socket/service liveness probe (`adb_control_helpers.h`), port forwarding, **forward quick refresh** (**CreateProcess + CREATE_NO_WINDOW**, no flicker) |
+| `adb_control.h/cpp` | ADB commands, device detection, headless `RecordService` launch (with `MainActivity` fallback), socket/service liveness probe (`adb_control_helpers.h`), verified port forwarding (**CreateProcess + CREATE_NO_WINDOW**, no flicker) |
 | `tray_icon.h/cpp` | System tray + context menu (includes gray version number) |
 | `config.h/cpp` | config.ini persistence (**20 fields**) |
 | `settings_dialog.h/cpp` | **Main window** GUI (device/network/app/audio/DSP/Debug, modeless persistent window) |
@@ -124,7 +124,8 @@ voxmic.exe
 ```
 main thread:         Message pump + SetTimer(stats, 5s)
 monitor thread:      Owns the MTA COM apartment; one-time enumeration + event-driven discovery + 200ms tracked-session GetState reconciliation
-bridge thread:       ADB one-time init (CreateProcess NO_WINDOW) + Socket on-demand connection (idle 5s disconnect, connect ~0.4ms) -> g_micRequested gate -> ring buffer push/discard
+ADB worker:          Start and verify the source, maintain the forward, and retry recovery independently of capture
+bridge thread:       On-demand socket connection (disconnect after 5s idle) -> g_micRequested gate -> ring buffer push/discard
 render thread:       Event-driven ring buffer pop -> int16->float -> DspPipeline -> WASAPI write
 DPDFNet worker:      tagged SPSC input queue -> epoch-aware reset -> sherpa-onnx Run() -> validated tagged output FIFO -> fixed 480-sample blocks; failed worker blocks until stop; no DLL/model I/O on render
 ```
@@ -161,7 +162,9 @@ Stop
 
 DSP parameters (NR/EQ/Presence/BassCut/Comp) are processed on the Windows side only, no communication with Android.
 
-Android side only passes audio effect flags (NS/AEC/AGC) to `RecordService` (preferring headless `am start-foreground-service -n com.voxmic.source/.RecordService`, with automatic `am start` Activity fallback). `RecordService` persists those flags synchronously in `SharedPreferences` (`voxmic_prefs`) and returns `START_STICKY` so system restarts retain settings; `RecordThread` retries `LocalServerSocket` bind and transient `AudioRecord` contention, while Windows `DemandMode` idle health checks poll `checkAudioSourceLiveness()` and recover dead Android sources automatically.
+The Windows ADB worker passes NS/AEC/AGC flags to `RecordService`. Only callers with Android's `DUMP` permission can invoke the exported service. The worker verifies the stream listener through `/proc/net/unix` or the service's diagnostic dump. It falls back to `MainActivity` if headless startup fails. Older sources that lack a supported readiness probe are reported as unverified until PCM arrives.
+
+`RecordService` uses `START_STICKY` and restores the effect flags from `SharedPreferences`. `RecordThread` owns the listener, accepted socket, recorder and effects. It stops capture on disconnect and keeps the stopped recorder for the next connection. It releases all resources before handing a restart back to the service.
 
 ## Optional DPDFNet Runtime
 

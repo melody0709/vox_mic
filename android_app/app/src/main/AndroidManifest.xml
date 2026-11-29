@@ -28,6 +28,7 @@
             android:name="com.voxmic.source.RecordService"
             android:enabled="true"
             android:exported="true"
+            android:permission="android.permission.DUMP"
             android:foregroundServiceType="microphone" />
     </application>
 </manifest>

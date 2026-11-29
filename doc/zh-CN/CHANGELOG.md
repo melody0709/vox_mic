@@ -2,6 +2,14 @@
 
 **简体中文** | [English](../../CHANGELOG.md)
 
+## v0.7.5 (2026-11-29)
+
+- Windows 将 ADB 健康检查和恢复移到独立线程。ADB 忙时，短录音仍可通过已有转发建立连接。
+- 限时确认 Android 监听 socket。无界面启动失败时回到授权页面。导出的录音服务仅接受持有系统 `DUMP` 权限的外部调用。
+- 连接断开时停止采集并复用 Android 录音器。旧线程释放 socket 和音频资源后才启动替代线程。
+- 更新设置状态文字时，保持未选中的标签页隐藏。
+- Windows 和 Android 同步更新为 `0.7.5`，Android 和 Magisk 的 `versionCode=18`。
+
 ## v0.7.2 (2026-11-25)
 
 ### Android 后台保活、无感自愈与 Magisk 常驻模块

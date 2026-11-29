@@ -10,7 +10,8 @@ namespace adb_helpers {
 enum class SourceLiveness {
     Alive,
     Dead,
-    Unknown
+    Unknown,
+    Unsupported
 };
 
 inline std::string toLowerAscii(std::string_view s) {
@@ -53,7 +54,8 @@ inline bool hasAdbErrorOutput(std::string_view result) {
            lower.find("no devices") != std::string::npos ||
            lower.find("more than one device") != std::string::npos ||
            lower.find("not found") != std::string::npos ||
-           lower.find("[timeout]") != std::string::npos;
+           lower.find("[timeout]") != std::string::npos ||
+           lower.find("[cancelled]") != std::string::npos;
 }
 
 inline bool isServiceStartFailureOutput(std::string_view result) {
@@ -77,11 +79,19 @@ inline SourceLiveness parseSourceAliveOutput(std::string_view output) {
     if (hasAdbErrorOutput(output)) {
         return SourceLiveness::Unknown;
     }
-    if (output.find("ALIVE") != std::string_view::npos) {
-        return SourceLiveness::Alive;
-    }
-    if (output.find("DEAD") != std::string_view::npos) {
-        return SourceLiveness::Dead;
+    while (!output.empty()) {
+        const auto end = output.find('\n');
+        auto line = output.substr(0, end);
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first != std::string_view::npos) {
+            line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+            if (line == "ALIVE" || line == "VoxMic listener: ALIVE") return SourceLiveness::Alive;
+            if (line == "DEAD" || line == "VoxMic listener: DEAD" ||
+                line.starts_with("No services match:")) return SourceLiveness::Dead;
+            if (line == "UNSUPPORTED") return SourceLiveness::Unsupported;
+        }
+        if (end == std::string_view::npos) break;
+        output.remove_prefix(end + 1);
     }
     return SourceLiveness::Unknown;
 }

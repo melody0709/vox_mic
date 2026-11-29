@@ -17,7 +17,9 @@
 | AutomaticGainControl | 无 | 启用（支持参数与持久化配置） |
 | 采样率 | 44100 Hz | 48000 Hz（不支持时回退 44100 Hz） |
 | 块大小 | ~661 字节 | 960 字节（480 帧，与 Windows `BLOCK_SIZE` 对齐） |
-| 服务保活 | `START_NOT_STICKY`，仅 Activity 启动 | `START_STICKY` + `SharedPreferences`，导出无界面 `RecordService`，Socket/AudioRecord 重试，`android:persistent="true"` |
+| 服务保活 | `START_NOT_STICKY`，仅 Activity 启动 | `START_STICKY` + `SharedPreferences`，无界面 `RecordService` 由 `android.permission.DUMP` 保护，支持 socket 和录音器重试，`android:persistent="true"` |
+
+无界面启动无法建立监听时，Windows 会回到应用的授权页面。首次安装请在此授予麦克风权限。客户端断开后停止采集，服务保留已停止的录音器供下次连接复用。
 
 ## 构建
 
@@ -34,7 +36,7 @@
 ```bash
 cd android_app
 ./gradlew assembleDebug
-# APK 输出: app/build/outputs/apk/debug/app-debug.apk
+# APK 输出: app/build/outputs/apk/debug/VoxMic_Source-v0.7.5.apk
 ```
 
 ### 方式 3: 生成 Gradle Wrapper
