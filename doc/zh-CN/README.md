@@ -126,6 +126,8 @@ adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.5.apk
 pwsh -NoProfile -File scripts\package_magisk.ps1
 ```
 
+已安装常驻模块的设备，请通过 Magisk 更新 ZIP，重启并解锁手机后新版生效。
+
 ## 性能
 
 | 指标 | v0.7.2 |

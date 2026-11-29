@@ -126,6 +126,8 @@ For rooted devices (Magisk), a persistent `/system/priv-app` module can also be 
 pwsh -NoProfile -File scripts\package_magisk.ps1
 ```
 
+Devices already running the persistent module use the new Magisk ZIP to upgrade. Reboot and unlock the phone to activate it.
+
 ## Performance
 
 | Metric | v0.7.2 |

@@ -152,6 +152,8 @@ To package the release-signed APK into a Magisk persistent `/system/priv-app` mo
 pwsh -NoProfile -File scripts\package_magisk.ps1
 ```
 
+For a device already running the persistent module, install the new ZIP through Magisk using the same release signing key. Android rejects a regular APK update for a persistent app. Reboot and unlock the device to activate the update, then verify the installed version.
+
 Release requires `keystore.properties` + `voxmic.keystore` (both gitignored; a fresh
 clone must generate them):
 
