@@ -48,7 +48,7 @@ voxmic.exe
 | `device_enum.h/cpp` | WASAPI 设备枚举，VB-CABLE 查找 |
 | `ring_buffer.h` | 无锁 SPSC 环形缓冲区 |
 | `socket_client.h/cpp` | Winsock2 TCP 客户端 (含 waitForData) |
-| `adb_control.h/cpp` | ADB 命令、设备检测、App 启动、端口转发、**forward 快速刷新** (**CreateProcess + CREATE_NO_WINDOW**，无闪烁) |
+| `adb_control.h/cpp` | ADB 命令、设备检测、无界面 `RecordService` 启动（含 `MainActivity` 回退）、存活探测（`adb_control_helpers.h`）、端口转发、**forward 快速刷新** (**CreateProcess + CREATE_NO_WINDOW**，无闪烁) |
 | `tray_icon.h/cpp` | 系统托盘 + 右键菜单 (含灰度版本号) |
 | `config.h/cpp` | config.ini 持久化 (**20 字段**) |
 | `settings_dialog.h/cpp` | **主窗口** GUI (设备/网络/App/音效/DSP/Debug，非模态持久窗口) |
@@ -158,7 +158,7 @@ Stop
 
 DSP 参数 (NR/EQ/Presence/BassCut/Comp) 仅在 Windows 端处理，不与 Android 通信。
 
-Android 端仅传递音效标志 (NS/AEC/AGC) 给 `RecordService`。
+Android 端仅传递音效标志 (NS/AEC/AGC) 给 `RecordService`（优先通过 `am start-foreground-service -n com.voxmic.source/.RecordService` 无界面拉起，失败自动回退 `am start`）。`RecordService` 会将标志同步持久化到 `SharedPreferences`（`voxmic_prefs`）并返回 `START_STICKY` 以保留系统重启配置；`RecordThread` 对 `LocalServerSocket` 绑定与 `AudioRecord` 抢占/异常进行重试，Windows 端 `DemandMode` 空闲健康检查也会通过 `checkAudioSourceLiveness()` 主动发现并重建失效的 Android 源。
 
 ## 可选 DPDFNet 运行载荷
 

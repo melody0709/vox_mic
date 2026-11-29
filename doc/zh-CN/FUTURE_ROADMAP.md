@@ -44,6 +44,11 @@
   - 第 1 次 connect 失败且之前成功过 → `refreshForward()` 快速重建 forward（~100ms）→ 重试成功
   - 连续 3 次失败 → `setupAudioSource()` 完整重建（重启 app + forward）
   - 恢复延迟 ~300ms（从 v0.5.2 的 3-5 秒改善）
+- ✅ **Android 后台保活、无感自愈与 Magisk 常驻模块** (v0.7.2)
+  - `RecordService`：`START_STICKY` + `SharedPreferences` 配置持久化，导出支持无界面 `am start-foreground-service` 拉起
+  - `RecordThread`：`LocalServerSocket` 绑定重试 + `AudioRecord` 抢占/异常重试与硬件资源释放
+  - Windows `DemandMode`：空闲存活探测（`checkAudioSourceLiveness()`）主动发现并自愈
+  - 已 Root 设备方案：`packaging/magisk/voxmic_source_persistent/` + `scripts/package_magisk.ps1`（挂载至 `/system/priv-app` + `android:persistent="true"`，锁定 `oom_score_adj=-800`）
 
 ## 后续 Phase
 
@@ -74,6 +79,6 @@
 | ~~11~~ | ~~CPU 优化 + 事件驱动 Monitor~~ | ✅ v0.4.2 |
 | ~~12~~ | ~~Socket 按需连接~~ | ✅ v0.5.0 |
 | ~~13~~ | ~~scrcpy forward 自动恢复~~ | ✅ v0.5.3 |
-| 14 | 自定义托盘图标 | 1h | -- |
-| 15 | C++23 + Slint 界面重构 | 进行中 | -- |
-| 14 | 自定义图标 | 1h | — |
+| ~~14~~ | ~~Android 后台保活、无感自愈与 Magisk 常驻模块~~ | ✅ v0.7.2 |
+| 15 | 自定义托盘图标 | 1h | -- |
+| 16 | C++23 + Slint 界面重构 | 进行中 | -- |

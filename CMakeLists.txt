@@ -143,6 +143,12 @@ target_compile_options(mic_session_state_test PRIVATE
     /O2 /EHsc /W4 /WX- /utf-8)
 add_test(NAME mic_session_state_test COMMAND mic_session_state_test)
 
+add_executable(adb_control_helpers_test tests/adb_control_helpers_test.cpp)
+target_include_directories(adb_control_helpers_test PRIVATE src)
+target_compile_options(adb_control_helpers_test PRIVATE
+    /O2 /EHsc /W4 /WX- /utf-8)
+add_test(NAME adb_control_helpers_test COMMAND adb_control_helpers_test)
+
 add_executable(mic_usage_toggle_probe tests/mic_usage_toggle_probe.cpp)
 target_compile_options(mic_usage_toggle_probe PRIVATE
     /O2 /EHsc /W4 /WX- /utf-8)

@@ -11,6 +11,7 @@
         android:allowBackup="false"
         android:icon="@drawable/voxmic_streaming"
         android:label="@string/app_name"
+        android:persistent="true"
         android:roundIcon="@drawable/voxmic_streaming"
         android:theme="@android:style/Theme.Translucent.NoTitleBar">
         <activity
@@ -26,7 +27,7 @@
         <service
             android:name="com.voxmic.source.RecordService"
             android:enabled="true"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="microphone" />
     </application>
 </manifest>

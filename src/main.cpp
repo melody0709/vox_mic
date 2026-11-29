@@ -327,6 +327,11 @@ void audioBridgeThread() {
                     printf("[Bridge] idle health check found missing forward\n");
                     fflush(stdout);
                     recoverAdb("idle forward missing");
+                } else if (adb.checkAudioSourceLiveness(androidComponent, androidSocket) ==
+                           adb_helpers::SourceLiveness::Dead) {
+                    printf("[Bridge] idle health check found Android source dead\n");
+                    fflush(stdout);
+                    recoverAdb("idle android source dead");
                 }
             }
             Sleep(200);
@@ -386,6 +391,7 @@ void audioBridgeThread() {
         int idleCount = 0;
         int staleCount = 0;
         bool wasIdle = true;
+        uint64_t sessionBlocks = 0;
 
         while (g_appState.running.load()) {
             if (!socketClient.isConnected()) break;
@@ -395,11 +401,6 @@ void audioBridgeThread() {
                 if (staleCount > 90) {
                     printf("Socket stalled (9s), reconnecting\n");
                     fflush(stdout);
-                    socketClient.disconnect();
-                    requestDenoiseReset();
-                    g_streaming.store(false);
-                    g_micStreaming.store(false);
-                    if (g_appState.trayIcon) g_appState.trayIcon->updateIcon(false, false);
                     break;
                 }
                 continue;
@@ -415,13 +416,9 @@ void audioBridgeThread() {
                     printf("Socket lost, reconnecting\n");
                 }
                 fflush(stdout);
-                socketClient.disconnect();
-                requestDenoiseReset();
-                g_streaming.store(false);
-                g_micStreaming.store(false);
-                if (g_appState.trayIcon) g_appState.trayIcon->updateIcon(false, false);
                 break;
             }
+            sessionBlocks++;
             g_sourceBlocksReceived.fetch_add(1, std::memory_order_relaxed);
 
             bool micRequested = g_appState.micRequested.load(std::memory_order_relaxed);
@@ -500,22 +497,21 @@ void audioBridgeThread() {
             uint64_t elapsed = GetTickCount64() - connectTick;
             if (elapsed < 3000) {
                 quickDisconnectCount++;
-                printf("Quick disconnect (%llums), count=%d\n",
-                       (unsigned long long)elapsed, quickDisconnectCount);
+                printf("Quick disconnect (%llums, blocks=%llu), count=%d\n",
+                       (unsigned long long)elapsed, (unsigned long long)sessionBlocks, quickDisconnectCount);
             } else {
                 quickDisconnectCount = 0;
             }
             connectTick = 0;
         }
 
-        if (quickDisconnectCount >= 3) {
-            printf("3 consecutive quick disconnects, restarting Android app\n");
+        if (quickDisconnectCount >= 3 ||
+            (quickDisconnectCount >= 1 && sessionBlocks == 0 &&
+             adb.checkAudioSourceLiveness(androidComponent, androidSocket) == adb_helpers::SourceLiveness::Dead)) {
+            printf("Android source down on quick disconnect, recovering\n");
             fflush(stdout);
-            if (!adb.isDeviceOnline(serial)) {
-                enterAdbLost("quick disconnects and ADB device is offline");
-            } else {
-                recoverAdb("3 consecutive quick disconnects");
-            }
+            if (!adb.isDeviceOnline(serial)) enterAdbLost("quick disconnects and ADB device is offline");
+            else recoverAdb("android source dead on quick disconnect");
             quickDisconnectCount = 0;
         }
     }

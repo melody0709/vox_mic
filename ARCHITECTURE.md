@@ -48,7 +48,7 @@ voxmic.exe
 | `device_enum.h/cpp` | WASAPI device enumeration, VB-CABLE lookup |
 | `ring_buffer.h` | Lock-free SPSC ring buffer |
 | `socket_client.h/cpp` | Winsock2 TCP client (includes waitForData) |
-| `adb_control.h/cpp` | ADB commands, device detection, App launch, port forwarding, **forward quick refresh** (**CreateProcess + CREATE_NO_WINDOW**, no flicker) |
+| `adb_control.h/cpp` | ADB commands, device detection, headless `RecordService` launch (with `MainActivity` fallback), socket/service liveness probe (`adb_control_helpers.h`), port forwarding, **forward quick refresh** (**CreateProcess + CREATE_NO_WINDOW**, no flicker) |
 | `tray_icon.h/cpp` | System tray + context menu (includes gray version number) |
 | `config.h/cpp` | config.ini persistence (**20 fields**) |
 | `settings_dialog.h/cpp` | **Main window** GUI (device/network/app/audio/DSP/Debug, modeless persistent window) |
@@ -161,7 +161,7 @@ Stop
 
 DSP parameters (NR/EQ/Presence/BassCut/Comp) are processed on the Windows side only, no communication with Android.
 
-Android side only passes audio effect flags (NS/AEC/AGC) to `RecordService`.
+Android side only passes audio effect flags (NS/AEC/AGC) to `RecordService` (preferring headless `am start-foreground-service -n com.voxmic.source/.RecordService`, with automatic `am start` Activity fallback). `RecordService` persists those flags synchronously in `SharedPreferences` (`voxmic_prefs`) and returns `START_STICKY` so system restarts retain settings; `RecordThread` retries `LocalServerSocket` bind and transient `AudioRecord` contention, while Windows `DemandMode` idle health checks poll `checkAudioSourceLiveness()` and recover dead Android sources automatically.
 
 ## Optional DPDFNet Runtime
 

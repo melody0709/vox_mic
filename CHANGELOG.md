@@ -2,6 +2,26 @@
 
 [简体中文](doc/zh-CN/CHANGELOG.md) | **English**
 
+## v0.7.2 (2026-11-25)
+
+### Android persistence, headless service recovery & Magisk module
+
+| Feature / Fix | Description |
+|---------------|-------------|
+| **Sticky foreground service & prefs persistence** | `RecordService` now returns `START_STICKY` instead of `START_NOT_STICKY`, persists `ns_enabled`/`aec_enabled`/`agc_enabled` synchronously to `SharedPreferences` (`voxmic_prefs`) so null-intent system restarts preserve DSP flags, safely degrades `startForeground()` if `RECORD_AUDIO` permission is missing, and updates stop `PendingIntent` flags (`FLAG_UPDATE_CURRENT` + guarded `FLAG_IMMUTABLE`). |
+| **Headless `RecordService` startup** | Exported `com.voxmic.source/.RecordService` in `AndroidManifest.xml` and updated Windows `ADBControl::startApp()` (`src/adb_control.cpp`, `src/adb_control_helpers.h`) to launch the foreground service headlessly via `am start-foreground-service`, automatically falling back to `am start` on older APKs or non-VoxMic components. |
+| **Socket & `AudioRecord` contention recovery** | `RecordThread` now retries `LocalServerSocket` bind up to 10 times (`300 ms` interval, calling `service.stopSelf()` on exhaustion), retries `AudioRecord` creation/`startRecording()` with backoff under transient mic contention, releases `AudioRecord` and effects cleanly on disconnect/exit, and uses interruptible `Thread.sleep()`. |
+| **Windows idle liveness check & fast polling** | Added `ADBControl::checkAudioSourceLiveness()` (anchored `@<socket>$` `/proc/net/unix` check with scoped `active services:` / `pidof` fallback). `DemandMode` idle health checks in `src/main.cpp` now detect dead Android sources and recover automatically without waiting for user mic activation; `setupAudioSource()` polls socket readiness up to `1500 ms` in `250 ms` steps instead of sleeping unconditionally. |
+| **Magisk persistent priv-app module** | Added `android:persistent="true"` to `AndroidManifest.xml`, the `packaging/magisk/voxmic_source_persistent/` module template (`privapp-permissions`, `sysconfig` power-save whitelist, and `service.sh` runtime/MIUI AppOps reinforcement), and `scripts/package_magisk.ps1` generating `build/packages/voxmic-source-magisk-v0.7.2.zip` (`oom_score_adj=-800` on rooted `/system/priv-app` installs). |
+
+### Release identity
+
+| Item | Description |
+|------|-------------|
+| **Version bump** | Bumped desktop and Android application to `0.7.2` / Android `versionCode=17`. |
+
+---
+
 ## v0.7.1 (2026-09-18)
 
 ### Settings window paint and page-switch fixes

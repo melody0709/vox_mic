@@ -4,25 +4,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
-#include <algorithm>
-#include <cctype>
-
-static std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
-        return (char)std::tolower(c);
-    });
-    return s;
-}
-
-static bool hasAdbError(const std::string& result) {
-    std::string lower = toLower(result);
-    return lower.find("error") != std::string::npos ||
-           lower.find("offline") != std::string::npos ||
-           lower.find("unauthorized") != std::string::npos ||
-           lower.find("no devices") != std::string::npos ||
-           lower.find("more than one device") != std::string::npos ||
-           lower.find("[timeout]") != std::string::npos;
-}
 
 std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeoutMs) {
     HANDLE hRead, hWrite;
@@ -139,16 +120,63 @@ const std::string& ADBControl::selectedSerial() const {
 }
 
 bool ADBControl::startApp(const std::string& component, bool ns, bool aec, bool agc) {
+    std::string prefix = "adb";
+    if (!m_serial.empty()) {
+        prefix += " -s " + m_serial;
+    }
+    const std::string extras =
+        std::string(" --ez ns_enabled ") + (ns ? "true" : "false") +
+        " --ez aec_enabled " + (aec ? "true" : "false") +
+        " --ez agc_enabled " + (agc ? "true" : "false");
+
+    const std::string serviceComp = adb_helpers::deriveVoxMicServiceComponent(component);
+    if (!serviceComp.empty()) {
+        const std::string svcCmd = prefix +
+            " shell am start-foreground-service -n " + serviceComp +
+            " -a com.voxmic.source.RECORD" + extras;
+        const std::string svcResult = runCommandNoWindow(svcCmd);
+        if (!adb_helpers::isServiceStartFailureOutput(svcResult)) {
+            printf("Android foreground service started headlessly (%s)\n", serviceComp.c_str());
+            fflush(stdout);
+            return true;
+        }
+        printf("WARNING: Headless service start failed, falling back to Activity (%s): %s\n",
+               component.c_str(), svcResult.c_str());
+        fflush(stdout);
+    }
+
+    const std::string cmd = prefix + " shell am start -n " + component + extras;
+    const std::string result = runCommandNoWindow(cmd);
+    return !adb_helpers::hasAdbErrorOutput(result);
+}
+
+adb_helpers::SourceLiveness ADBControl::checkAudioSourceLiveness(
+    const std::string& component, const std::string& remoteSocket) const {
+    std::string socketName = remoteSocket;
+    constexpr const char* kPrefix = "localabstract:";
+    if (socketName.rfind(kPrefix, 0) == 0) {
+        socketName = socketName.substr(std::char_traits<char>::length(kPrefix));
+    }
+    const std::string pkg = adb_helpers::extractPackageName(component);
+    if (!adb_helpers::isSafeShellToken(socketName) || !adb_helpers::isSafeShellToken(pkg)) {
+        return adb_helpers::SourceLiveness::Unknown;
+    }
+
     std::string cmd = "adb";
     if (!m_serial.empty()) {
         cmd += " -s " + m_serial;
     }
-    cmd += " shell am start -n " + component
-        + " --ez ns_enabled " + (ns ? "true" : "false")
-        + " --ez aec_enabled " + (aec ? "true" : "false")
-        + " --ez agc_enabled " + (agc ? "true" : "false");
-    std::string result = runCommandNoWindow(cmd);
-    return !hasAdbError(result);
+    if (pkg == "com.voxmic.source") {
+        cmd += " shell \"if head -n 1 /proc/net/unix >/dev/null 2>&1; then "
+               "grep -qE '@" + socketName + "$' /proc/net/unix && echo ALIVE || echo DEAD; "
+               "else dumpsys activity services " + pkg + " | sed -n '/active services:/,$p' | grep -q RecordService && echo ALIVE || echo DEAD; fi\"";
+    } else {
+        cmd += " shell \"if head -n 1 /proc/net/unix >/dev/null 2>&1; then "
+               "grep -qE '@" + socketName + "$' /proc/net/unix && echo ALIVE || echo DEAD; "
+               "else pidof " + pkg + " >/dev/null 2>&1 && echo ALIVE || echo DEAD; fi\"";
+    }
+    const std::string result = runCommandNoWindow(cmd, 3000);
+    return adb_helpers::parseSourceAliveOutput(result);
 }
 
 bool ADBControl::createForward(int port, const std::string& remoteSocket) {
@@ -160,7 +188,7 @@ bool ADBControl::createForward(int port, const std::string& remoteSocket) {
     }
     cmd += " forward tcp:" + std::to_string(port) + " " + remoteSocket;
     std::string result = runCommandNoWindow(cmd);
-    if (hasAdbError(result)) {
+    if (adb_helpers::hasAdbErrorOutput(result)) {
         printf("ERROR: adb forward failed: %s\n", result.c_str());
         fflush(stdout);
         return false;
@@ -186,7 +214,7 @@ bool ADBControl::refreshForward(int port, const std::string& remoteSocket) {
     }
     cmd += " forward tcp:" + std::to_string(port) + " " + remoteSocket;
     std::string result = runCommandNoWindow(cmd);
-    if (hasAdbError(result)) {
+    if (adb_helpers::hasAdbErrorOutput(result)) {
         printf("ERROR: adb forward refresh failed: %s\n", result.c_str());
         fflush(stdout);
         return false;
@@ -203,7 +231,7 @@ bool ADBControl::refreshForward(int port, const std::string& remoteSocket) {
 
 bool ADBControl::verifyForward(int port, const std::string& remoteSocket) const {
     std::string result = runCommandNoWindow("adb forward --list");
-    if (hasAdbError(result)) return false;
+    if (adb_helpers::hasAdbErrorOutput(result)) return false;
 
     std::istringstream stream(result);
     std::string line;
@@ -262,7 +290,15 @@ bool ADBControl::setupAudioSource(const std::string& androidComponent,
     }
     printf("Android app started (NS=%d AEC=%d AGC=%d)\n", ns, aec, agc);
 
-    Sleep(1500);
+    // Poll briefly for the remote abstract socket to come up instead of
+    // unconditionally blocking 1500ms when a persistent process is already warm.
+    for (int i = 0; i < 6; ++i) {
+        Sleep(250);
+        if (checkAudioSourceLiveness(androidComponent, androidSocket) ==
+            adb_helpers::SourceLiveness::Alive) {
+            break;
+        }
+    }
 
     std::string remoteSocket = "localabstract:" + androidSocket;
     if (!createForward(port, remoteSocket)) {

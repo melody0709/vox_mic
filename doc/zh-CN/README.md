@@ -13,6 +13,10 @@ Android 手机麦克风 → [VoxMic Source App] → ADB → 本程序 → VB-CAB
                                     [DSP] RNNoise/DPDFNet → HPF → EQ → Comp → Limiter
 ```
 
+## v0.7.2 Android 后台保活、无感自愈与 Magisk 常驻模块
+
+针对高内存压力下 Android 后台被杀与重连迟滞问题完成端到端加固：`RecordService` 改为 `START_STICKY` 并同步持久化 NS/AEC/AGC 配置，支持 `null intent` 系统重建；`RecordThread` 为 `LocalServerSocket` 绑定与 `AudioRecord` 抢占/异常增加退避重试和资源释放；`RecordService` 导出后，Windows 端 `voxmic.exe` 优先通过 `am start-foreground-service` 无界面拉起并支持 `DemandMode` 空闲存活探测与提前自愈。针对已 Root 设备，新增 `scripts/package_magisk.ps1`，可将 Release 签名 APK 打包为 Magisk 系统特权常驻模块（`voxmic-source-magisk-v0.7.2.zip`），挂载至 `/system/priv-app/` 并启用 `android:persistent="true"`（系统锁定 `oom_score_adj=-800`）。
+
 ## v0.7.1 设置窗口绘制修复
 
 修复设置窗口偶尔以全白状态打开、必须移动或点击鼠标才刷新的问题。根因有两个：一是在 `WM_SHOWWINDOW` 中用 `RDW_NOCHILDREN` 重绘，而父窗口 `ShowWindow` 并不会给自身可见性未变化的子控件排入 `WM_PAINT`，于是窗口背景画好了、子控件始终空白；二是消息泵对每条消息都调用 `IsDialogMessageA`，它会吞掉 `WM_NOTIFY`，导致 `TCN_SELCHANGE` 从未送达窗口过程——切换 Tab 后 DSP 页永远空白。此外一并修复了隐藏页面上的动态文本残留，以及 `WM_NOTIFY` 中 `pData` 未判空的问题。现在「显示页面」与「使页面失效」在 `Layout::showPage()` 里是同一次操作，不再依赖系统副作用。
@@ -107,12 +111,18 @@ build.bat --package
 ```cmd
 cd android_app
 .\gradlew.bat assembleDebug --no-daemon --console=plain
-adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.1.apk"
+adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.2.apk"
+```
+
+对于已 Root（Magisk）设备，在完成 `assembleRelease` 后也可打包系统特权常驻模块：
+
+```powershell
+pwsh -NoProfile -File scripts\package_magisk.ps1
 ```
 
 ## 性能
 
-| 指标 | v0.7.1 |
+| 指标 | v0.7.2 |
 |------|--------|
 | CPU 空闲 | **0-0.1%** |
 | CPU 激活 | ~0.1% (DSP) |

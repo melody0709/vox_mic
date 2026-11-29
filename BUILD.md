@@ -146,6 +146,12 @@ cd android_app; .\gradlew.bat assembleRelease --no-daemon --console=plain  # Rel
 
 Output: `VoxMic_Source-v<versionName>.apk` (auto-named by `build.gradle`, no manual rename).
 
+To package the release-signed APK into a Magisk persistent `/system/priv-app` module (`build/packages/voxmic-source-magisk-v<version>.zip` + `.sha256`, template under `packaging/magisk/voxmic_source_persistent/`):
+
+```powershell
+pwsh -NoProfile -File scripts\package_magisk.ps1
+```
+
 Release requires `keystore.properties` + `voxmic.keystore` (both gitignored; a fresh
 clone must generate them):
 

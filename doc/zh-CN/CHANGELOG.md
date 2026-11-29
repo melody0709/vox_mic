@@ -2,6 +2,26 @@
 
 **简体中文** | [English](../../CHANGELOG.md)
 
+## v0.7.2 (2026-11-25)
+
+### Android 后台保活、无感自愈与 Magisk 常驻模块
+
+| 特性 / 修复 | 说明 |
+|-------------|------|
+| **Sticky 前台服务与参数持久化** | `RecordService` 从 `START_NOT_STICKY` 改为 `START_STICKY`，并将 `ns_enabled`/`aec_enabled`/`agc_enabled` 同步写入 `SharedPreferences`（`voxmic_prefs`），在系统以 `null intent` 重建服务时保留音效配置；缺少 `RECORD_AUDIO` 权限时安全降级 `startForeground()` 并拉起授权界面；修复通知停止按钮 `PendingIntent` 标志位（`FLAG_UPDATE_CURRENT` + `FLAG_IMMUTABLE` 版本保护）。 |
+| **无界面直接拉起 `RecordService`** | 在 `AndroidManifest.xml` 中导出 `com.voxmic.source/.RecordService`；Windows 端 `ADBControl::startApp()`（`src/adb_control.cpp`、`src/adb_control_helpers.h`）优先使用 `am start-foreground-service` 无感拉起服务，不抢占游戏/锁屏焦点，并在旧版 APK 或第三方组件上自动回退 `am start`。 |
+| **Socket 绑定与 `AudioRecord` 抢占恢复** | `RecordThread` 对 `LocalServerSocket` 绑定增加最多 10 次重试（失败耗尽后调用 `service.stopSelf()` 避免僵尸通知），在麦克风被其他 App 抢占或 `read()` 报错时按退避重试重建 `AudioRecord` 并在退出时完整释放硬件资源，同时改用可中断 `Thread.sleep()` 避免关闭卡顿。 |
+| **Windows 空闲存活探测与快速轮询** | 新增 `ADBControl::checkAudioSourceLiveness()`（使用带行尾锚点 `@<socket>$` 的 `/proc/net/unix` 精确检测，并保留限定 `active services:` 段的 `dumpsys` / `pidof` 回退）；`DemandMode` 空闲健康检查在发现 Android 端被杀时立即静默重建，不再等到开麦时才报错重连；`setupAudioSource()` 改为每 `250 ms` 轮询一次就绪状态（上限 `1500 ms`），替代无条件死等。 |
+| **Magisk 系统特权常驻模块** | `AndroidManifest.xml` 加入 `android:persistent="true"`，新增 `packaging/magisk/voxmic_source_persistent/` 模块模板（含 `privapp-permissions`、`sysconfig` 省电白名单与 `service.sh` 开机权限/MIUI AppOps 加固）及 `scripts/package_magisk.ps1` 打包脚本，可生成 `build/packages/voxmic-source-magisk-v0.7.2.zip`（Root 设备挂载到 `/system/priv-app` 后系统锁定 `oom_score_adj=-800`）。 |
+
+### 发布标识
+
+| 项 | 说明 |
+|----|------|
+| **版本升级** | 桌面端与 Android 客户端同步升级为 `0.7.2` / Android `versionCode=17`。 |
+
+---
+
 ## v0.7.1 (2026-09-18)
 
 ### 设置窗口绘制与切页修复

@@ -11,12 +11,13 @@
 | 包名 | `fr.dzx.audiosource` | `com.voxmic.source` |
 | 应用名 | Audio Source | VoxMic Source |
 | Socket 名 | `audiosource` | `voxmicsource` |
-| AudioSource | `DEFAULT` | `VOICE_COMMUNICATION` (硬件降噪+AEC+AGC) |
-| NoiseSuppressor | 无 | 启用 |
-| AcousticEchoCanceler | 无 | 启用 |
-| AutomaticGainControl | 无 | 启用 |
-| 采样率 | 44100 Hz | 48000 Hz |
-| 块大小 | ~661 字节 | 2048 字节 (与 Windows BLOCK_SIZE 对齐) |
+| AudioSource | `DEFAULT` | `DEFAULT` + 可选 `NS`/`AEC`/`AGC` |
+| NoiseSuppressor | 无 | 启用（支持参数与持久化配置） |
+| AcousticEchoCanceler | 无 | 启用（支持参数与持久化配置） |
+| AutomaticGainControl | 无 | 启用（支持参数与持久化配置） |
+| 采样率 | 44100 Hz | 48000 Hz（不支持时回退 44100 Hz） |
+| 块大小 | ~661 字节 | 960 字节（480 帧，与 Windows `BLOCK_SIZE` 对齐） |
+| 服务保活 | `START_NOT_STICKY`，仅 Activity 启动 | `START_STICKY` + `SharedPreferences`，导出无界面 `RecordService`，Socket/AudioRecord 重试，`android:persistent="true"` |
 
 ## 构建
 

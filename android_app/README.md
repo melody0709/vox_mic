@@ -11,12 +11,13 @@ A high-quality version modified from [gdzx/audiosource](https://github.com/gdzx/
 | Package name | `fr.dzx.audiosource` | `com.voxmic.source` |
 | App name | Audio Source | VoxMic Source |
 | Socket name | `audiosource` | `voxmicsource` |
-| AudioSource | `DEFAULT` | `VOICE_COMMUNICATION` (hardware NR+AEC+AGC) |
-| NoiseSuppressor | None | Enabled |
-| AcousticEchoCanceler | None | Enabled |
-| AutomaticGainControl | None | Enabled |
-| Sample rate | 44100 Hz | 48000 Hz |
-| Block size | ~661 bytes | 2048 bytes (aligned with Windows BLOCK_SIZE) |
+| AudioSource | `DEFAULT` | `DEFAULT` + optional `NS`/`AEC`/`AGC` |
+| NoiseSuppressor | None | Enabled (configurable via intent/prefs) |
+| AcousticEchoCanceler | None | Enabled (configurable via intent/prefs) |
+| AutomaticGainControl | None | Enabled (configurable via intent/prefs) |
+| Sample rate | 44100 Hz | 48000 Hz (44100 Hz fallback) |
+| Block size | ~661 bytes | 960 bytes (480 frames, aligned with Windows `BLOCK_SIZE`) |
+| Service lifecycle | `START_NOT_STICKY`, Activity launch only | `START_STICKY` + `SharedPreferences`, exported headless `RecordService`, socket/AudioRecord retry, `android:persistent="true"` |
 
 ## Build
 

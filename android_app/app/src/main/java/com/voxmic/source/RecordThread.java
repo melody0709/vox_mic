@@ -5,7 +5,6 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Build;
-import android.os.SystemClock;
 import android.system.Os;
 import android.util.Log;
 
@@ -14,9 +13,12 @@ import java.util.Locale;
 
 public class RecordThread extends Thread {
     private static final String SOCKET_NAME = "voxmicsource";
+    private static final int BIND_MAX_ATTEMPTS = 10;
+    private static final long BIND_RETRY_DELAY_MS = 300;
+    private static final int RECORDER_MAX_ATTEMPTS = 4;
+    private static final long RECORDER_RETRY_BASE_MS = 250;
 
     private final RecordService service;
-    private final AudioRecord recorder;
     private volatile LocalServerSocket serverSocket;
     private long mBlockCount = 0;
     private long mDiagSamples = 0;
@@ -24,17 +26,83 @@ public class RecordThread extends Thread {
     private long mDiagZeroSamples = 0;
     private int mDiagPeak = 0;
 
-    RecordThread(RecordService service, AudioRecord recorder) {
+    RecordThread(RecordService service) {
         this.service = service;
-        this.recorder = recorder;
+    }
+
+    private boolean sleepInterruptibly(long ms) {
+        try {
+            Thread.sleep(ms);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private LocalServerSocket bindServerSocketWithRetry() {
+        for (int attempt = 1; attempt <= BIND_MAX_ATTEMPTS; attempt++) {
+            if (Thread.currentThread().isInterrupted()) return null;
+            try {
+                return new LocalServerSocket(SOCKET_NAME);
+            } catch (IOException e) {
+                Log.e(App.TAG, "LocalServerSocket (bind attempt " + attempt + ")", e);
+                if (attempt == BIND_MAX_ATTEMPTS) return null;
+                if (!sleepInterruptibly(BIND_RETRY_DELAY_MS)) return null;
+            }
+        }
+        return null;
+    }
+
+    private AudioRecord acquireAndStartRecorder() {
+        for (int attempt = 1; attempt <= RECORDER_MAX_ATTEMPTS; attempt++) {
+            if (Thread.currentThread().isInterrupted()) return null;
+
+            AudioRecord recorder = service.createRecorder();
+            if (recorder != null) {
+                try {
+                    recorder.startRecording();
+                    if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                        Log.i(App.TAG, "startRecording() OK on attempt " + attempt
+                                + ", state=" + recorder.getState());
+                        return recorder;
+                    }
+                    Log.w(App.TAG, "AudioRecord not in RECORDSTATE_RECORDING after startRecording()");
+                } catch (IllegalStateException | SecurityException e) {
+                    Log.e(App.TAG, "startRecording() failed on attempt " + attempt, e);
+                }
+                releaseRecorder(recorder);
+            }
+
+            if (attempt < RECORDER_MAX_ATTEMPTS) {
+                if (!sleepInterruptibly(RECORDER_RETRY_BASE_MS * attempt)) return null;
+            }
+        }
+        return null;
+    }
+
+    private void releaseRecorder(AudioRecord recorder) {
+        if (recorder != null) {
+            try {
+                if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop();
+                }
+            } catch (Exception ignored) {}
+            try {
+                recorder.release();
+            } catch (Exception ignored) {}
+        }
+        service.releaseAudioEffects();
     }
 
     @Override
     public void run() {
-        try {
-            serverSocket = new LocalServerSocket(SOCKET_NAME);
-        } catch (IOException e) {
-            Log.e(App.TAG, "LocalServerSocket (bind)", e);
+        serverSocket = bindServerSocketWithRetry();
+        if (serverSocket == null) {
+            Log.e(App.TAG, "Giving up LocalServerSocket bind");
+            if (!Thread.currentThread().isInterrupted()) {
+                service.stopSelf();
+            }
             return;
         }
 
@@ -44,24 +112,34 @@ public class RecordThread extends Thread {
         while (!Thread.currentThread().isInterrupted()) {
             service.showNotificationListening();
 
+            AudioRecord recorder = null;
             try (LocalSocket socket = serverSocket.accept()) {
                 if (Thread.currentThread().isInterrupted()) break;
                 Log.i(App.TAG, "accept() returned, client connected");
 
-                service.showNotificationEstablished();
-                recorder.startRecording();
-                Log.i(App.TAG, "startRecording() OK, state=" + recorder.getState());
+                recorder = acquireAndStartRecorder();
+                if (recorder == null) {
+                    Log.e(App.TAG, "Could not acquire AudioRecord for client session");
+                    continue;
+                }
 
+                service.showNotificationEstablished();
                 mBlockCount = 0;
                 resetAudioDiagnostics();
+
                 while (!Thread.currentThread().isInterrupted()) {
                     int totalRead = 0;
+                    boolean readError = false;
                     while (totalRead < BLOCK_SIZE) {
                         int r = recorder.read(buf, totalRead, BLOCK_SIZE - totalRead);
-                        if (r < 0) break;
+                        if (r < 0) {
+                            Log.w(App.TAG, "AudioRecord.read error=" + r);
+                            readError = true;
+                            break;
+                        }
                         totalRead += r;
                     }
-                    if (totalRead <= 0) break;
+                    if (readError || totalRead <= 0) break;
                     accumulateAudioDiagnostics(buf, totalRead);
                     socket.getOutputStream().write(buf, 0, totalRead);
 
@@ -71,9 +149,11 @@ public class RecordThread extends Thread {
                     }
                 }
             } catch (IOException e) {
-                Log.e(App.TAG, "LocalSocket", e);
+                if (!Thread.currentThread().isInterrupted()) {
+                    Log.e(App.TAG, "LocalSocket", e);
+                }
             } finally {
-                try { recorder.stop(); } catch (Exception ignored) {}
+                releaseRecorder(recorder);
                 logAudioDiagnostics("final");
                 Log.i(App.TAG, "connection closed, blocks sent=" + mBlockCount);
             }
@@ -118,14 +198,17 @@ public class RecordThread extends Thread {
         resetAudioDiagnostics();
     }
 
+    @Override
     public void interrupt() {
         super.interrupt();
-        if (serverSocket == null) return;
+        LocalServerSocket ss = serverSocket;
+        if (ss == null) return;
         if (Build.VERSION.SDK_INT >= 21) {
             try {
-                Os.shutdown(serverSocket.getFileDescriptor(), 0);
+                Os.shutdown(ss.getFileDescriptor(), 0);
             } catch (Exception e) {
                 Log.e(App.TAG, "os.shutdown", e);
+                try { ss.close(); } catch (IOException ignored) {}
             }
         } else {
             try (LocalSocket socket = new LocalSocket()) {

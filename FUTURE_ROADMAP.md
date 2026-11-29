@@ -44,6 +44,11 @@
   - First connect failure + previously connected -> `refreshForward()` quick rebuild forward (~100ms) -> retry succeeds
   - 3 consecutive failures -> `setupAudioSource()` full rebuild (restart app + forward)
   - Recovery latency ~300ms (improved from v0.5.2's 3-5 seconds)
+- **Android Persistence, Headless Recovery & Magisk Module** (v0.7.2)
+  - `RecordService`: `START_STICKY` + `SharedPreferences` config persistence, exported headless start (`am start-foreground-service`)
+  - `RecordThread`: `LocalServerSocket` bind retry + `AudioRecord` contention retry & clean hardware release
+  - Windows `DemandMode`: idle `checkAudioSourceLiveness()` detection + proactive auto-recovery
+  - Rooted device option: `packaging/magisk/voxmic_source_persistent/` + `scripts/package_magisk.ps1` (`android:persistent="true"` under `/system/priv-app`, `oom_score_adj=-800`)
 
 ## Upcoming Phases
 
@@ -74,5 +79,6 @@
 | ~~11~~ | ~~CPU optimization + event-driven Monitor~~ | Done | v0.4.2 |
 | ~~12~~ | ~~Socket on-demand connection~~ | Done | v0.5.0 |
 | ~~13~~ | ~~scrcpy forward auto-recovery~~ | Done | v0.5.3 |
-| 14 | Custom icons | 1h | -- |
-| 15 | C++23 + Slint UI refactor | in progress | -- |
+| ~~14~~ | ~~Android persistence, headless recovery & Magisk module~~ | Done | v0.7.2 |
+| 15 | Custom icons | 1h | -- |
+| 16 | C++23 + Slint UI refactor | in progress | -- |

@@ -1,0 +1,6 @@
+id=voxmic_source_persistent
+name=VoxMic Source Persistent
+version=v0.7.2
+versionCode=17
+author=VoxMic
+description=Installs VoxMic Source as a persistent privileged system app (oom_score_adj=-800) immune to LMKD and MIUI background kills.

@@ -13,6 +13,10 @@ Android Phone Mic -> [VoxMic Source App] -> ADB -> This Program -> VB-CABLE -> W
                                     [DSP] RNNoise/DPDFNet -> HPF -> EQ -> Comp -> Limiter
 ```
 
+## v0.7.2 Android Persistence, Headless Recovery & Magisk Module
+
+Hardened both Android and Windows sides against background kills under heavy memory pressure: `RecordService` now runs `START_STICKY` with persisted NS/AEC/AGC preferences, retries `LocalServerSocket` binds and `AudioRecord` mic contention cleanly, and exposes an exported headless service entry so Windows `voxmic.exe` starts/recovers it via `am start-foreground-service` without popping up an Activity. In Demand Mode, idle health checks now verify Android socket/service liveness and auto-recover dead sources proactively. For rooted devices, `scripts/package_magisk.ps1` packages a release-signed Magisk module (`voxmic-source-magisk-v0.7.2.zip`) mounting `VoxMic Source` under `/system/priv-app/` with `android:persistent="true"` (`oom_score_adj=-800`).
+
 ## v0.7.1 Settings window paint fixes
 
 The Settings window could open completely blank and only fill in once the mouse moved over it, and switching to the DSP page could show an empty page. Both are fixed. The window is created hidden and shown from the tray, and `ShowWindow` on a parent does not queue `WM_PAINT` for children whose own visibility never changed - so the page's visibility and its invalidation are now a single operation. Separately, `IsDialogMessage` was consuming `WM_NOTIFY` as part of its own dialog navigation, so `TCN_SELCHANGE` never reached the window procedure and the page never switched; `WM_NOTIFY` and `WM_COMMAND` are now exempt from it. Tab traversal and Enter/Escape are unaffected.
@@ -107,12 +111,18 @@ The vendored payload contains the sherpa-onnx C API header, three Windows x64 ru
 ```cmd
 cd android_app
 .\gradlew.bat assembleDebug --no-daemon --console=plain
-adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.1.apk"
+adb -s <serial> install -r "app\build\outputs\apk\debug\VoxMic_Source-v0.7.2.apk"
+```
+
+For rooted devices (Magisk), a persistent `/system/priv-app` module can also be packaged after `assembleRelease`:
+
+```powershell
+pwsh -NoProfile -File scripts\package_magisk.ps1
 ```
 
 ## Performance
 
-| Metric | v0.7.1 |
+| Metric | v0.7.2 |
 |--------|--------|
 | CPU Idle | **0-0.1%** |
 | CPU Active | ~0.1% (DSP) |
