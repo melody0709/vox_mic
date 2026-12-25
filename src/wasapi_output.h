@@ -35,6 +35,7 @@ public:
     std::atomic<double> procUsEma{0};
     std::atomic<double> estLatencyMs{0};
     std::atomic<int> renderStallScore{0};
+    std::atomic<uint32_t> renderPeakMilli{0};
 
     // DPDFNet lifetime, forwarded from whoever owns the backend decision.
     void loadDpdfnetIfNeeded() { m_pipeline.loadDpdfnetIfNeeded(); }
@@ -51,6 +52,8 @@ private:
     bool findAndInitDevice();
     bool initAudioClient(IMMDevice* pDevice);
     bool initRenderClient();
+    void releaseAudioResources();
+    bool reinitAudioEndpoint();
     void renderThread();
 
     IMMDeviceEnumerator* m_pEnumerator{nullptr};
@@ -65,6 +68,7 @@ private:
     UINT32 m_deviceBits{32};
     double m_resampleRatio{1.0};
     bool m_pipelineReady{false};
+    bool m_comInitialized{false};
 
     SPSCRingBuffer m_ringBuffer{BLOCK_SIZE * RING_BUFFER_BLOCKS};
     DspPipeline m_pipeline;

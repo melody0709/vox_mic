@@ -18,6 +18,9 @@ std::wstring MutableDataDir();
 // config.ini 完整路径 = MutableDataDir() + "\config.ini"。
 std::wstring ConfigPath();
 
+// 运行日志完整路径 = MutableDataDir() + "\voxmic.log"。
+std::wstring LogPath();
+
 // 旧配置迁移（一次性）：仅非 Portable 模式执行。
 // 若 LocalAppData 无 config.ini 且 EXE 旁有旧 config.ini，则复制到 LocalAppData。
 // 保留源文件、不覆盖已有目标、全新安装时跳过。

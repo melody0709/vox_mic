@@ -43,13 +43,16 @@ voxmic.exe
 
 | 文件 | 职责 |
 |------|------|
-| `main.cpp` | 入口、主窗口创建 (非模态)、bridge 线程 (Always Hot)、monitor 线程、stats 定时器、DSP 原子变量 sync |
-| `wasapi_output.h/cpp` | WASAPI 事件驱动初始化、渲染循环、Gain + DSP 管线注入、QPC 计时 |
+| `main.cpp` | 入口、主窗口创建 (非模态)、bridge 线程 (Always Hot)、monitor 线程、stats 定时器（含 `inPeak`/`inZero`/`outPeak` 电平遥测）、DSP 原子变量 sync |
+| `wasapi_output.h/cpp` | WASAPI 事件驱动初始化、渲染循环、Gain + DSP 管线注入、QPC 计时、无锁 `renderPeakMilli`，以及 `FAILED(hr)` / 连续 3 次 `WAIT_TIMEOUT` 端点自愈 |
 | `device_enum.h/cpp` | WASAPI 设备枚举，VB-CABLE 查找 |
-| `ring_buffer.h` | 无锁 SPSC 环形缓冲区 |
-| `socket_client.h/cpp` | Winsock2 TCP 客户端 (含 waitForData) |
-| `adb_control.h/cpp` | ADB 命令、设备检测、无界面 `RecordService` 启动（含 `MainActivity` 回退）、存活探测（`adb_control_helpers.h`）、端口转发与校验 (**CreateProcess + CREATE_NO_WINDOW**，无闪烁) |
-| `tray_icon.h/cpp` | 系统托盘 + 右键菜单 (含灰度版本号) |
+| `ring_buffer.h` | 无锁 SPSC 环形缓冲区（渲染恢复使用消费者安全的 `discard()`） |
+| `socket_client.h/cpp` | Winsock2 TCP 客户端（含 `waitForData`、`SO_RCVTIMEO`、`lastError()`） |
+| `adb_control.h/cpp` | ADB 命令、USB 优先锁定 + 同机 Wi-Fi ADB 自动兜底（`ro.serialno` 核验与缓存、在线学习 `wlan0` 地址并限频 `adb connect`、USB 回归空闲自动切回，绝不串机）、无界面 `RecordService` 启动（含 `MainActivity` 回退）、存活探测（`adb_control_helpers.h`）、端口转发校验与 `refreshForward()` (**CreateProcess + CREATE_NO_WINDOW**，无闪烁) |
+| `runtime_paths.h/cpp` | 运行目录与可写数据目录解析（`%LOCALAPPDATA%\VoxMic`）、旧版 `config.ini` 迁移与 `LogPath()` |
+| `runtime_log.h/cpp` | 线程安全滚动运行日志（`%LOCALAPPDATA%\VoxMic\voxmic.log`，2 MB 轮转，退出安全；不在 RT 渲染热路径调用） |
+| `tray_icon.h/cpp` | 系统托盘 + 右键菜单 (含灰度版本号)，UI 主线程同步的状态提示（`USB` / `Wi-Fi` / `Disconnected`）与边沿触发的兜底/双路断连告警调度 |
+| `toast_popup.h/cpp` | DPI 感知、不抢焦点（`WS_EX_NOACTIVATE`）的 Win32 自绘右下角悬浮提示卡（蓝/绿/红语义色条、自动消失与点击即关） |
 | `config.h/cpp` | config.ini 持久化 (**20 字段**) |
 | `settings_dialog.h/cpp` | **主窗口** GUI (设备/网络/App/音效/DSP/Debug，非模态持久窗口) |
 | **`mic_usage_monitor.h/cpp`** | 一次性会话初始化、事件驱动的新会话发现、已跟踪状态校准、Demand Mode 防抖与 fail-open 策略 |
@@ -114,7 +117,7 @@ voxmic.exe
 | Demand Mode 开关 | 右键托盘，持久化到注册表 | `g_demandMode` | tray → monitor |
 | 空闲 ring buffer reset | 5s (50 × 100ms) | — | bridge |
 | Socket 空闲断连 | 5s (500 blocks) Always Hot OFF | `g_alwaysHot` | bridge |
-| Socket stall 断连 | 9s (90 × 100ms) | — | bridge |
+| Socket stall 断连 | 首包 2.0s (20 × 100ms) / 流中 5.0s (50 × 100ms) | — | bridge |
 
 ## 线程模型
 
@@ -178,3 +181,8 @@ third_party/dpdfnet/
 ```
 
 clone 后先执行 `git lfs pull`。`build.bat --dpdfnet` 会校验仓库内文件，将其暂存到 `build/cmake/x64-release/_deps/dpdfnet`，再把 DLL 安装到 exe 目录、模型安装到 `models/`。CMake 编译时使用固定 C API 头文件，但可执行文件仍通过 `GetProcAddress` 动态解析符号，不产生 sherpa-onnx import library 依赖。runtime manifest 会记录所有安装文件，因此删除 `build/` 只会删除生成物，不会丢失依赖来源。仓库依赖目录不可用时，准备脚本仍保留固定 SHA-256 的下载/缓存回退；正常仓库构建不需要联网。任何可选文件或 C API 符号缺失时，程序仍可启动并使用 RNNoise。
+
+## 运行日志与故障排查
+
+- 持久化滚动日志：`%LOCALAPPDATA%\VoxMic\voxmic.log`（2 MB，`.1` 备份），记录启动设备与采样格式、`MicUsageMonitor` 会话切换、ADB 健康检查细分失败（`pinned`/`online`/`forward`/`liveness`）、Socket 断链原因（`eof`/`wsa`/`timeout`）、WASAPI 端点自愈，以及带 `level(inPeak / inZero / outPeak)` 的 `[Stats]` 周期遥测。
+- 完整症状对照、三段式电平定界法、USB/驱动核查命令，以及外部关联的 `scrcpy` 脚本目录（`C:\Users\kawae\OneDrive\Desktop\scrcpy-win64-v3.3.4`）说明见 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)。

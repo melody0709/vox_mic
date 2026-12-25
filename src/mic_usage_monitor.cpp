@@ -9,6 +9,7 @@
 #pragma comment(lib, "ole32.lib")
 
 #include "app_state.h"
+#include "runtime_log.h"
 
 namespace {
 
@@ -98,9 +99,8 @@ public:
     bool start() {
         HRESULT hr = m_control->RegisterAudioSessionNotification(this);
         if (FAILED(hr)) {
-            printf("MicUsageMonitor: session callback registration failed pid=%lu hr=0x%08lx\n",
+            voxlog::log("MicUsageMonitor: session callback registration failed pid=%lu hr=0x%08lx",
                 static_cast<unsigned long>(m_processId), hr);
-            fflush(stdout);
             return false;
         }
         m_registered.store(true, std::memory_order_release);
@@ -279,12 +279,11 @@ void MicUsageMonitor::setMicRequestedLocked(bool requested, const char* reason) 
         g_appState.micOnTick.store(0, std::memory_order_release);
     }
 
-    printf("[Demand] requested=%d reason=%s active=%zu tracked=%zu corrections=%llu\n",
+    voxlog::log("[Demand] requested=%d reason=%s active=%zu tracked=%zu corrections=%llu",
         requested ? 1 : 0, reason,
         m_sessionStates.activeCount(), m_sessionStates.trackedCount(),
         static_cast<unsigned long long>(
             m_reconciliationCorrections.load(std::memory_order_relaxed)));
-    fflush(stdout);
 }
 
 void MicUsageMonitor::evaluateRequestedStateLocked(const char* reason) {
@@ -333,10 +332,9 @@ void MicUsageMonitor::processObserverState(SessionObserver* observer) {
             observer->key(), MicSessionActivity::Active);
         if (pulseResult.stateChanged) {
             syncSessionMetricsLocked();
-            printf("[MicSession] pid=%lu state=active source=event-pulse active=%zu tracked=%zu\n",
+            voxlog::log("[MicSession] pid=%lu state=active source=event-pulse active=%zu tracked=%zu",
                 static_cast<unsigned long>(observer->processId()),
                 pulseResult.activeCount, pulseResult.trackedCount);
-            fflush(stdout);
             evaluateRequestedStateLocked("event-pulse");
         }
     }
@@ -350,11 +348,10 @@ void MicUsageMonitor::processObserverState(SessionObserver* observer) {
     }
     syncSessionMetricsLocked();
 
-    printf("[MicSession] pid=%lu state=%s source=%s active=%zu tracked=%zu\n",
+    voxlog::log("[MicSession] pid=%lu state=%s source=%s active=%zu tracked=%zu",
         static_cast<unsigned long>(observer->processId()),
         sessionStateName(newState), stateSourceName(source),
         result.activeCount, result.trackedCount);
-    fflush(stdout);
 
     evaluateRequestedStateLocked(stateSourceName(source));
 }
@@ -516,7 +513,7 @@ bool MicUsageMonitor::init() {
             if (SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) &&
                 name.vt == VT_LPWSTR && name.pwszVal &&
                 wcsstr(name.pwszVal, L"CABLE Output") != nullptr) {
-                printf("MicUsageMonitor: found CABLE Output capture: %ls\n",
+                voxlog::log("MicUsageMonitor: found CABLE Output capture: %ls",
                     name.pwszVal);
                 m_pDevice = device;
             }
@@ -528,11 +525,11 @@ bool MicUsageMonitor::init() {
     captureCollection->Release();
 
     if (!m_pDevice) {
-        printf("MicUsageMonitor: CABLE Output capture endpoint not found, falling back to default\n");
+        voxlog::log("MicUsageMonitor: CABLE Output capture endpoint not found, falling back to default");
         hr = m_pEnumerator->GetDefaultAudioEndpoint(
             eCapture, eConsole, &m_pDevice);
         if (FAILED(hr)) {
-            printf("MicUsageMonitor: GetDefaultAudioEndpoint failed 0x%08lx\n", hr);
+            voxlog::log("MicUsageMonitor: GetDefaultAudioEndpoint failed 0x%08lx", hr);
             shutdown();
             return false;
         }
@@ -541,14 +538,14 @@ bool MicUsageMonitor::init() {
     hr = m_pDevice->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL,
         nullptr, reinterpret_cast<void**>(&m_pSessionManager));
     if (FAILED(hr)) {
-        printf("MicUsageMonitor: Activate IAudioSessionManager2 failed 0x%08lx\n", hr);
+        voxlog::log("MicUsageMonitor: Activate IAudioSessionManager2 failed 0x%08lx", hr);
         shutdown();
         return false;
     }
 
     hr = m_pSessionManager->RegisterSessionNotification(this);
     if (FAILED(hr)) {
-        printf("MicUsageMonitor: RegisterSessionNotification failed 0x%08lx\n", hr);
+        voxlog::log("MicUsageMonitor: RegisterSessionNotification failed 0x%08lx", hr);
         shutdown();
         return false;
     }
@@ -560,8 +557,7 @@ bool MicUsageMonitor::init() {
     // OnSessionCreated and are transferred to this MTA owner thread.
     enumerateExistingSessions();
     reconcile();
-    printf("MicUsageMonitor: initialized (event-driven discovery + state reconciliation)\n");
-    fflush(stdout);
+    voxlog::log("MicUsageMonitor: initialized (event-driven discovery + state reconciliation)");
     return true;
 }
 

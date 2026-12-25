@@ -13,6 +13,10 @@ Android 手机麦克风 → [VoxMic Source App] → ADB → 本程序 → VB-CAB
                                     [DSP] RNNoise/DPDFNet → HPF → EQ → Comp → Limiter
 ```
 
+## v0.7.6 同机 Wi-Fi ADB 自动兜底、右下角悬浮提示与常驻诊断日志
+
+当固定序列号的 USB 手机断连或拔线时，VoxMic 会通过 `ro.serialno` 校验在线网络 ADB（或按记住的同机 `wlan0` 地址自动 `adb connect`）无缝切到同一台手机的 Wi-Fi ADB 顶上、绝不串机到其他设备，并在 USB 恢复后的空闲期自动切回 USB。状态切换与 USB/Wi-Fi 双路断连通过屏幕右下角暗黑紧凑悬浮提示卡（支持 `PerMonitorV2` 150% 高分屏缩放、不抢焦点、左侧 10 DIP 绿/蓝/红三色条）提醒，配合常驻滚动日志（`%LOCALAPPDATA%\VoxMic\voxmic.log`）与 WASAPI 端点自愈；详细排障与外部 `scrcpy` 关联脚本见 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)。
+
 ## v0.7.5 按需录音可靠性
 
 Windows 的 ADB 检查和恢复独立于音频连接。Android 端跨连接复用已停止的录音器，无界面启动无法建立监听时回到授权页面。外部调用录音服务需要 Android 的 `DUMP` 权限。

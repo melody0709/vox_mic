@@ -87,12 +87,14 @@ add_executable(voxmic WIN32
     src/socket_client.cpp
     src/adb_control.cpp
     src/tray_icon.cpp
+    src/toast_popup.cpp
     src/config.cpp
     src/settings_dialog.cpp
     src/settings_layout.cpp
     src/mic_usage_monitor.cpp
     src/startup_registration.cpp
     src/runtime_paths.cpp
+    src/runtime_log.cpp
     src/dsp/dpdfnet_processor.cpp
     src/dsp/rnnoise/celt_lpc.c
     src/dsp/rnnoise/denoise.c
@@ -163,6 +165,16 @@ target_compile_options(settings_tab_order_test PRIVATE
 target_link_libraries(settings_tab_order_test PRIVATE
     user32 comctl32 gdi32)
 add_test(NAME settings_tab_order_test COMMAND settings_tab_order_test)
+
+add_executable(toast_popup_test
+    tests/toast_popup_test.cpp
+    src/toast_popup.cpp)
+target_include_directories(toast_popup_test PRIVATE src)
+target_compile_options(toast_popup_test PRIVATE
+    /O2 /EHsc /W4 /WX- /utf-8)
+target_link_libraries(toast_popup_test PRIVATE
+    user32 gdi32)
+add_test(NAME toast_popup_test COMMAND toast_popup_test)
 
 if(VOXMIC_ENABLE_DPDFNET)
     add_executable(dpdfnet_smoke

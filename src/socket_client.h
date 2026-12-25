@@ -43,8 +43,10 @@ public:
     //   RECV_TIMEOUT / RECV_ERROR otherwise (see SocketClient::RECV_ERROR)
     int recvExact(uint8_t* buffer, int size);
     bool waitForData(int timeoutMs);
+    int lastError() const { return m_lastError; }
 
 private:
     SOCKET m_socket{INVALID_SOCKET};
     bool m_initialized{false};
+    int m_lastError{0};
 };

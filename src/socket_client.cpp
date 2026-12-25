@@ -1,4 +1,5 @@
 #include "socket_client.h"
+#include "runtime_log.h"
 #include <cstdio>
 
 SocketClient::SocketClient() {}
@@ -58,7 +59,7 @@ std::expected<void, AppError> SocketClient::connect(const std::string& host,
     if (setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO,
             reinterpret_cast<const char*>(&recvTimeoutMs),
             sizeof(recvTimeoutMs)) == SOCKET_ERROR) {
-        printf("setsockopt(SO_RCVTIMEO) failed: %d\n", WSAGetLastError());
+        voxlog::log("[Bridge] setsockopt(SO_RCVTIMEO) failed: %d", WSAGetLastError());
     }
 
     return {};
@@ -77,6 +78,7 @@ bool SocketClient::isConnected() const {
 }
 
 int SocketClient::recvExact(uint8_t* buffer, int size) {
+    m_lastError = 0;
     int total = 0;
     while (total < size) {
         int n = recv(m_socket, (char*)(buffer + total), size - total, 0);
@@ -86,6 +88,7 @@ int SocketClient::recvExact(uint8_t* buffer, int size) {
         }
         if (n == 0) return 0;
         const int err = WSAGetLastError();
+        m_lastError = err;
         if (err == WSAETIMEDOUT) return RECV_TIMEOUT;
         return RECV_ERROR;
     }

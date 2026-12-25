@@ -2,6 +2,13 @@
 
 [简体中文](doc/zh-CN/CHANGELOG.md) | **English**
 
+## v0.7.6 (2026-12-25)
+
+- **USB-first with same-device Wi-Fi ADB fallback**: When a pinned USB serial goes offline (cable unplugged or Windows `adb` USB transport drop), VoxMic checks online network ADB transports via `getprop ro.serialno` (cached, never hijacking another phone), optionally auto-runs `adb connect` to the device's learned `wlan0` endpoint, and automatically switches back to USB when idle once USB returns.
+- **Dark bottom-right floating toast alerts**: Added a DPI-aware, focus-safe (`WS_EX_NOACTIVATE`) Win32 GDI notification card anchored to the bottom-right corner with a wide 10 DIP semantic color stripe (green = USB online/switched back, blue = Wi-Fi fallback, red = dual-path USB & Wi-Fi disconnect; 6s / 8s auto-dismiss, click to dismiss), avoiding Windows 11 silent balloon drops and center-screen voice-input overlap.
+- **Always-on diagnostics & WASAPI self-healing**: Added thread-safe rolling runtime logs (`%LOCALAPPDATA%\VoxMic\voxmic.log`), per-window audio level telemetry (`inPeak` / `inZero` / `outPeak`), stale forward refresh across transports, WASAPI endpoint self-healing on render errors / 3x `WAIT_TIMEOUT`, and `TROUBLESHOOTING.md` (with companion `scrcpy` script cross-references).
+- Windows and Android version `0.7.6`, Android and Magisk `versionCode=19` (Android APK behavior unchanged from `0.7.5`; existing phone installs remain fully compatible).
+
 ## v0.7.5 (2026-11-29)
 
 - Keep ADB health checks and recovery off the Windows audio bridge so short capture requests can open an existing forward while ADB is busy.

@@ -2,6 +2,13 @@
 
 **简体中文** | [English](../../CHANGELOG.md)
 
+## v0.7.6 (2026-12-25)
+
+- **USB 优先 + 同机 Wi-Fi ADB 自动兜底与回归切回**：当 `config.ini` 锁定的 USB 序列号掉线或拔线时，VoxMic 通过 `getprop ro.serialno` 核验并缓存同机网络 ADB（绝不串机到其他手机），支持在线学习 `wlan0` 地址并限频 `adb connect` 自动拉起，USB 恢复后在空闲期无感切回低延迟 USB。
+- **暗黑右下角悬浮提示卡**：新增 DPI 感知、不抢焦点（`WS_EX_NOACTIVATE`）的 Win32 自绘右下角 Toast（统一 `232×48 DIP`、左侧 `10 DIP` 绿/蓝/红三色条，分别指示 USB 恢复、Wi-Fi 兜底与双路断连，6 秒 / 8 秒自动消失、点击即关），避免 Windows 11 吞通知与遮挡中间语音输入法弹窗。
+- **常驻运行日志与 WASAPI 自愈**：新增线程安全滚动日志（`%LOCALAPPDATA%\VoxMic\voxmic.log`）、音频三段电平遥测（`inPeak` / `inZero` / `outPeak`）、跨传输僵尸转发清理、WASAPI 渲染异常/连续 3 次超时端点自愈，以及中英文 `TROUBLESHOOTING.md`（关联外部 `scrcpy` 脚本目录）。
+- Windows、Android 与 Magisk 版本号同步升级至 `0.7.6`（`versionCode=19`；Android 端无逻辑变动，手机已装的 `0.7.5` 完全兼容、无需重刷）。
+
 ## v0.7.5 (2026-11-29)
 
 - Windows 将 ADB 健康检查和恢复移到独立线程。ADB 忙时，短录音仍可通过已有转发建立连接。

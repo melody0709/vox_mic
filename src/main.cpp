@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include "wasapi_output.h"
 #include "socket_client.h"
@@ -16,6 +17,7 @@
 #include "settings_dialog.h"
 #include "mic_usage_monitor.h"
 #include "runtime_paths.h"
+#include "runtime_log.h"
 
 #define DEFAULT_HOST "127.0.0.1"
 #define DEFAULT_PORT 27183
@@ -29,6 +31,8 @@
 static std::atomic<uint64_t> g_sourceBlocksReceived{0};
 static std::atomic<uint64_t> g_sourceBlocksDiscarded{0};
 static std::atomic<uint64_t> g_sourceBlocksPushed{0};
+static std::atomic<uint64_t> g_sourceZeroBlocks{0};
+static std::atomic<uint32_t> g_sourcePeakInt16{0};
 static MicUsageMonitor g_micMonitor;
 static std::thread g_monitorThread;
 static WASAPIOutput* g_wasapiOutput{nullptr};
@@ -110,7 +114,21 @@ static void setConsoleVisible(bool visible) {
 }
 
 VOID CALLBACK statsTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+    if (g_appState.trayIcon) {
+        g_appState.trayIcon->syncUi(g_appState.micRequested.load(std::memory_order_relaxed));
+    }
     if (!g_wasapiOutput) return;
+    const int status = g_bridgeStatus.load(std::memory_order_relaxed);
+    static int s_lastStatus = -1;
+    static unsigned s_idleTicks = 0;
+    const bool stateChanged = (status != s_lastStatus);
+    s_lastStatus = status;
+    if (status == BRIDGE_IDLE_SLEEP && !stateChanged) {
+        if (++s_idleTicks < 12) return;
+        s_idleTicks = 0;
+    } else {
+        s_idleTicks = 0;
+    }
     const int effectiveBackend = g_appState.denoiseEffectiveBackend.load(
         std::memory_order_relaxed);
     const char* denoiseName = "rnnoise";
@@ -119,8 +137,11 @@ VOID CALLBACK statsTimerProc(HWND, UINT, UINT_PTR, DWORD) {
     } else if (effectiveBackend == static_cast<int>(DenoiseBackendKind::Off)) {
         denoiseName = "off";
     }
-    printf("[Stats] state=%s request=%d sessions=%d/%d corrections=%llu source(recv=%llu idleDrop=%llu push=%llu) render(recv=%d drop=%d underrun=%d idleSilence=%d queue=%zu) proc=%.0fus lat=%.1fms denoise=%s dpdf(avail=%d degraded=%d uf=%llu inDrop=%llu outDrop=%llu worker=%.0fus)\n",
-        bridgeStatusName(g_bridgeStatus.load(std::memory_order_relaxed)),
+    const uint32_t inPeak = g_sourcePeakInt16.exchange(0, std::memory_order_relaxed);
+    const uint64_t inZero = g_sourceZeroBlocks.exchange(0, std::memory_order_relaxed);
+    const uint32_t outPeakMilli = g_wasapiOutput->renderPeakMilli.exchange(0, std::memory_order_relaxed);
+    voxlog::log("[Stats] state=%s request=%d sessions=%d/%d corrections=%llu source(recv=%llu idleDrop=%llu push=%llu) level(inPeak=%u inZero=%llu outPeak=%.3f) render(recv=%d drop=%d underrun=%d idleSilence=%d queue=%zu stall=%d) proc=%.0fus lat=%.1fms denoise=%s dpdf(avail=%d degraded=%d uf=%llu inDrop=%llu outDrop=%llu worker=%.0fus)",
+        bridgeStatusName(status),
         g_appState.micRequested.load(std::memory_order_relaxed) ? 1 : 0,
         g_micMonitor.activeSessionCount(),
         g_micMonitor.trackedSessionCount(),
@@ -131,11 +152,15 @@ VOID CALLBACK statsTimerProc(HWND, UINT, UINT_PTR, DWORD) {
             g_sourceBlocksDiscarded.load(std::memory_order_relaxed)),
         static_cast<unsigned long long>(
             g_sourceBlocksPushed.load(std::memory_order_relaxed)),
+        inPeak,
+        static_cast<unsigned long long>(inZero),
+        static_cast<double>(outPeakMilli) * 0.001,
         g_wasapiOutput->receivedBlocks.load(),
         g_wasapiOutput->droppedBlocks.load(),
         g_wasapiOutput->underruns.load(),
         g_wasapiOutput->idleSilenceBlocks.load(),
         g_wasapiOutput->getRingBuffer()->sizeBlocks(BLOCK_SIZE),
+        g_wasapiOutput->renderStallScore.load(std::memory_order_relaxed),
         g_wasapiOutput->procUsEma.load(),
         g_wasapiOutput->estLatencyMs.load(),
         denoiseName,
@@ -145,7 +170,6 @@ VOID CALLBACK statsTimerProc(HWND, UINT, UINT_PTR, DWORD) {
         static_cast<unsigned long long>(g_wasapiOutput->dpdfnetInputDrops()),
         static_cast<unsigned long long>(g_wasapiOutput->dpdfnetOutputDrops()),
         g_wasapiOutput->dpdfnetWorkerProcUsEma());
-    fflush(stdout);
 }
 
 void micMonitorThread() {
@@ -155,8 +179,7 @@ void micMonitorThread() {
         // always-stream gate until the application is restarted.
         g_appState.micRequested.store(true, std::memory_order_release);
         g_appState.micOnTick.store(GetTickCount64(), std::memory_order_release);
-        printf("MicUsageMonitor: unavailable, failing open to continuous audio\n");
-        fflush(stdout);
+        voxlog::log("MicUsageMonitor: unavailable, failing open to continuous audio");
         while (g_appState.running.load(std::memory_order_relaxed)) Sleep(200);
         return;
     }
@@ -175,12 +198,26 @@ struct AdbWorkerState {
     std::atomic<bool> repairRequested{false};
     std::atomic<bool> socketConnected{false};
     std::atomic<BridgeStatus> status{BRIDGE_STARTING};
+    std::mutex transportMtx;
+    adb_helpers::TransportState transport{adb_helpers::TransportState::Starting};
+    std::string activeSerial;
+    std::atomic<uint64_t> transportSeq{0};
+
+    void setTransport(adb_helpers::TransportState next, const std::string& serial) {
+        {
+            std::lock_guard<std::mutex> lock(transportMtx);
+            transport = next;
+            activeSerial = serial;
+        }
+        transportSeq.fetch_add(1, std::memory_order_release);
+    }
 };
 
 static void maintainAudioSource(std::stop_token stop, const Config& cfg, AdbWorkerState& state) {
     ADBControl adb(stop);
     const std::string remoteSocket = "localabstract:" + cfg.androidSocket;
     bool ready = false;
+    bool wasLost = false;
     uint64_t nextCheck = 0;
     uint64_t nextRepair = 0;
     uint64_t retryMs = ADB_LOST_RETRY_MIN_MS;
@@ -192,27 +229,54 @@ static void maintainAudioSource(std::stop_token stop, const Config& cfg, AdbWork
             Sleep(100);
             continue;
         }
-        if (ready && !repair && adb.isDeviceOnline() &&
-            adb.verifyForward(cfg.port, remoteSocket) &&
-            adb.checkAudioSourceLiveness(cfg.androidComponent, cfg.androidSocket)
-                != adb_helpers::SourceLiveness::Dead) {
-            nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
-            continue;
-        }
-        if (ready && !repair && state.socketConnected.load()) {
-            nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
-            continue;
+        const bool serialPinnedOk = cfg.serial.empty() ||
+            adb.selectedSerial() == cfg.serial || adb.isUsingFallback();
+        bool switchBackToUsb = false;
+        if (ready && !repair) {
+            if (adb.isUsingFallback() && !cfg.serial.empty() && adb.isDeviceOnline(cfg.serial)) {
+                if (state.socketConnected.load()) {
+                    nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
+                    continue;
+                }
+                voxlog::log("[ADB] Preferred USB device %s back online; switching back from %s",
+                    cfg.serial.c_str(), adb.selectedSerial().c_str());
+                adb.cleanup(cfg.port);
+                switchBackToUsb = true;
+            } else {
+                const bool devOnline = serialPinnedOk && adb.isDeviceOnline();
+                const bool fwdOk = devOnline && adb.verifyForward(cfg.port, remoteSocket);
+                const auto liveness = fwdOk
+                    ? adb.checkAudioSourceLiveness(cfg.androidComponent, cfg.androidSocket)
+                    : adb_helpers::SourceLiveness::Unknown;
+                if (fwdOk && liveness != adb_helpers::SourceLiveness::Dead) {
+                    if (!adb.isUsingFallback() && adb.lastKnownWifiEndpoint().empty()) {
+                        adb.refreshLearnedWifiEndpoint();
+                    }
+                    nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
+                    continue;
+                }
+                if (state.socketConnected.load()) {
+                    nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
+                    continue;
+                }
+                voxlog::log("[ADB] Health check failed (serial=%s pinned=%d fallback=%d online=%d forward=%d liveness=%d), recovering",
+                    adb.selectedSerial().empty() ? "none" : adb.selectedSerial().c_str(),
+                    serialPinnedOk ? 1 : 0, adb.isUsingFallback() ? 1 : 0,
+                    devOnline ? 1 : 0, fwdOk ? 1 : 0, static_cast<int>(liveness));
+            }
         }
 
+        state.forwardPrepared.store(false);
         state.status.store(BRIDGE_RECOVERING);
-        const bool online = !adb.selectedSerial().empty() && adb.isDeviceOnline();
-        if (online || adb.init(cfg.serial)) {
+        const bool forceRefresh = repair || wasLost || switchBackToUsb;
+        const bool reuseCurrent = !switchBackToUsb && !adb.isUsingFallback() &&
+            serialPinnedOk && !adb.selectedSerial().empty() && adb.isDeviceOnline();
+        if (reuseCurrent || adb.init(cfg.serial)) {
             const auto setup = adb.setupAudioSource(cfg.androidComponent, cfg.androidSocket,
-                cfg.port, cfg.nsEnabled, cfg.aecEnabled, cfg.agcEnabled);
+                cfg.port, cfg.nsEnabled, cfg.aecEnabled, cfg.agcEnabled, forceRefresh);
             ready = setup.has_value();
             if (!ready && !stop.stop_requested()) {
-                printf("[ADB] %s\n", describe(setup.error()).c_str());
-                fflush(stdout);
+                voxlog::log("[ADB] %s", describe(setup.error()).c_str());
             }
         } else {
             ready = false;
@@ -221,10 +285,26 @@ static void maintainAudioSource(std::stop_token stop, const Config& cfg, AdbWork
         if (ready) {
             state.forwardPrepared.store(true);
             state.status.store(BRIDGE_IDLE_SLEEP);
+            state.setTransport(
+                adb.isUsingFallback() ? adb_helpers::TransportState::WifiFallback
+                                      : adb_helpers::TransportState::UsbReady,
+                adb.selectedSerial());
+            if (wasLost) {
+                voxlog::log("[ADB] Audio source recovered (serial=%s fallback=%d port=%d)",
+                    adb.selectedSerial().c_str(), adb.isUsingFallback() ? 1 : 0, cfg.port);
+                wasLost = false;
+            }
             retryMs = ADB_LOST_RETRY_MIN_MS;
             nextCheck = GetTickCount64() + IDLE_HEALTH_CHECK_MS;
         } else {
+            state.forwardPrepared.store(false);
             state.status.store(BRIDGE_ADB_LOST);
+            state.setTransport(adb_helpers::TransportState::Disconnected, {});
+            if (!wasLost) {
+                voxlog::log("[ADB] Audio source unavailable (preferred=%s), retrying",
+                    cfg.serial.empty() ? "auto" : cfg.serial.c_str());
+                wasLost = true;
+            }
             nextCheck = GetTickCount64() + retryMs;
             nextRepair = nextCheck;
             retryMs = std::min<uint64_t>(retryMs + 1000, ADB_LOST_RETRY_MAX_MS);
@@ -236,7 +316,7 @@ static void maintainAudioSource(std::stop_token stop, const Config& cfg, AdbWork
 void audioBridgeThread() {
     SocketClient socketClient;
     if (const auto started = socketClient.init(); !started) {
-        printf("ERROR: Failed to initialize Winsock (%s)\n", describe(started.error()).c_str());
+        voxlog::log("[Bridge] ERROR: Failed to initialize Winsock (%s)", describe(started.error()).c_str());
         return;
     }
 
@@ -246,12 +326,37 @@ void audioBridgeThread() {
     std::jthread adbWorker([adbState, cfg](std::stop_token stop) {
         maintainAudioSource(stop, cfg, *adbState);
     });
+    auto requestRepair = [&]() {
+        adbState->forwardPrepared.store(false);
+        adbState->repairRequested.store(true);
+    };
+    uint64_t seenTransportSeq = 0;
+    auto forwardTransportToTray = [&]() {
+        const uint64_t seq = adbState->transportSeq.load(std::memory_order_acquire);
+        if (seq == seenTransportSeq || !g_appState.trayIcon) return;
+        seenTransportSeq = seq;
+        adb_helpers::TransportState transport;
+        std::string active;
+        {
+            std::lock_guard<std::mutex> lock(adbState->transportMtx);
+            transport = adbState->transport;
+            active = adbState->activeSerial;
+        }
+        g_appState.trayIcon->publishTransportState(transport, cfg.serial, active);
+    };
     int quickDisconnects = 0;
+    bool lastMicRequested = false;
     while (g_appState.running.load()) {
+        forwardTransportToTray();
+        const bool micReqNow = g_appState.micRequested.load(std::memory_order_relaxed);
+        if (micReqNow && !lastMicRequested && !adbState->forwardPrepared.load() &&
+            g_appState.trayIcon) {
+            g_appState.trayIcon->requestUiSync();
+        }
+        lastMicRequested = micReqNow;
         if (!adbState->forwardPrepared.load() ||
             (!g_appState.alwaysHot.load(std::memory_order_relaxed) &&
-             g_appState.demandMode.load(std::memory_order_relaxed) &&
-             !g_appState.micRequested.load(std::memory_order_relaxed))) {
+             g_appState.demandMode.load(std::memory_order_relaxed) && !micReqNow)) {
             g_bridgeStatus.store(adbState->status.load(), std::memory_order_relaxed);
             Sleep(100);
             continue;
@@ -262,21 +367,17 @@ void audioBridgeThread() {
             QueryPerformanceFrequency(&qpcFreq);
             QueryPerformanceCounter(&t0);
             if (const auto linked = socketClient.connect(cfg.host, cfg.port); !linked) {
-                printf("[Bridge] connect failed (%s)\n", describe(linked.error()).c_str());
-                fflush(stdout);
-                adbState->repairRequested.store(true);
+                voxlog::log("[Bridge] connect failed (%s)", describe(linked.error()).c_str());
+                requestRepair();
                 Sleep(200);
                 continue;
             }
             QueryPerformanceCounter(&t1);
             double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)qpcFreq.QuadPart;
-            printf("Socket connected (%.2fms)\n", ms);
-            fflush(stdout);
+            voxlog::log("[Bridge] Socket connected (%.2fms)", ms);
             requestDenoiseReset();
             adbState->socketConnected.store(true);
-            if (g_appState.trayIcon) {
-                g_appState.trayIcon->updateIcon(false, true);
-            }
+            if (g_appState.trayIcon) g_appState.trayIcon->publishBridgeState(false, true);
         }
 
         uint8_t buffer[BLOCK_SIZE];
@@ -291,10 +392,11 @@ void audioBridgeThread() {
 
             if (!socketClient.waitForData(100)) {
                 staleCount++;
-                if (staleCount > 90) {
-                    printf("Socket stalled (9s), reconnecting\n");
-                    fflush(stdout);
-                    adbState->repairRequested.store(true);
+                if (adb_helpers::isBridgeStalled(hasAudio, staleCount)) {
+                    voxlog::log("[Bridge] Socket stalled (%s, %.1fs), requesting ADB repair",
+                        hasAudio ? "mid-stream" : "initial-audio",
+                        staleCount * 0.1);
+                    requestRepair();
                     break;
                 }
                 continue;
@@ -304,16 +406,37 @@ void audioBridgeThread() {
             int received = socketClient.recvExact(buffer, BLOCK_SIZE);
             if (received <= 0) {
                 if (received == SocketClient::RECV_TIMEOUT) {
-                    printf("Socket read stalled mid-block (%dms), reconnecting\n",
+                    voxlog::log("[Bridge] Socket read stalled mid-block (%dms), reconnecting",
                         SocketClient::RECV_TIMEOUT_MS);
+                } else if (received == 0) {
+                    voxlog::log("[Bridge] Socket closed by peer (eof, hasAudio=%d), reconnecting",
+                        hasAudio ? 1 : 0);
                 } else {
-                    printf("Socket lost, reconnecting\n");
+                    voxlog::log("[Bridge] Socket recv error (wsa=%d, hasAudio=%d), reconnecting",
+                        socketClient.lastError(), hasAudio ? 1 : 0);
                 }
-                fflush(stdout);
                 break;
             }
             hasAudio = true;
             g_sourceBlocksReceived.fetch_add(1, std::memory_order_relaxed);
+            {
+                int32_t blockPeak = 0;
+                const auto* samples = reinterpret_cast<const int16_t*>(buffer);
+                for (int i = 0; i < FRAMES_PER_BLOCK; ++i) {
+                    const int32_t v = samples[i] < 0
+                        ? -static_cast<int32_t>(samples[i])
+                        : static_cast<int32_t>(samples[i]);
+                    if (v > blockPeak) blockPeak = v;
+                }
+                if (blockPeak == 0) {
+                    g_sourceZeroBlocks.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    const uint32_t uPeak = static_cast<uint32_t>(blockPeak);
+                    uint32_t prev = g_sourcePeakInt16.load(std::memory_order_relaxed);
+                    while (uPeak > prev &&
+                           !g_sourcePeakInt16.compare_exchange_weak(prev, uPeak, std::memory_order_relaxed)) {}
+                }
+            }
 
             bool micRequested = g_appState.micRequested.load(std::memory_order_relaxed);
             bool demandOff = !g_appState.demandMode.load(std::memory_order_relaxed);
@@ -324,15 +447,15 @@ void audioBridgeThread() {
                 g_sourceBlocksDiscarded.fetch_add(1, std::memory_order_relaxed);
                 if (!wasIdle) requestDenoiseReset();
                 g_bridgeStatus.store(BRIDGE_IDLE_HOT, std::memory_order_relaxed);
-                if (g_appState.trayIcon && !wasIdle) g_appState.trayIcon->updateIcon(false, true);
+                if (!wasIdle && g_appState.trayIcon) g_appState.trayIcon->publishBridgeState(false, true);
                 idleCount++;
                 wasIdle = true;
                 if (idleCount % 50 == 0) {
                     g_wasapiOutput->getRingBuffer()->reset();
                 }
                 if (!g_appState.alwaysHot.load(std::memory_order_relaxed) && idleCount > 500) {
-                    printf("Idle 5s, disconnecting socket\n");
-                    fflush(stdout);
+                    voxlog::log("[Bridge] Idle 5s, disconnecting socket (renderStalled=%d)",
+                        renderStalled ? 1 : 0);
                     break;
                 }
                 continue;
@@ -340,15 +463,14 @@ void audioBridgeThread() {
 
             idleCount = 0;
             g_bridgeStatus.store(BRIDGE_STREAMING, std::memory_order_relaxed);
-            if (g_appState.trayIcon && wasIdle) g_appState.trayIcon->updateIcon(true, true);
+            if (wasIdle && g_appState.trayIcon) g_appState.trayIcon->publishBridgeState(true, true);
 
             if (wasIdle) {
                 requestDenoiseReset();
                 uint64_t t = g_appState.micOnTick.exchange(0, std::memory_order_acq_rel);
                 if (t) {
                     uint64_t now = GetTickCount64();
-                    printf("[DetectLatency] %llums\n", (unsigned long long)(now - t));
-                    fflush(stdout);
+                    voxlog::log("[DetectLatency] %llums", (unsigned long long)(now - t));
                 }
                 wasIdle = false;
             }
@@ -374,16 +496,14 @@ void audioBridgeThread() {
         socketClient.disconnect();
         requestDenoiseReset();
         adbState->socketConnected.store(false);
-        if (g_appState.trayIcon) {
-            g_appState.trayIcon->updateIcon(false, false);
-        }
-        printf("[Bridge] inner loop exited, will retry outer loop\n");
-        fflush(stdout);
+        if (g_appState.trayIcon) g_appState.trayIcon->publishBridgeState(false, false);
+        voxlog::log("[Bridge] inner loop exited (hasAudio=%d quickDisconnects=%d)",
+            hasAudio ? 1 : 0, quickDisconnects);
 
         if (GetTickCount64() - connectedAt < 3000) ++quickDisconnects;
         else quickDisconnects = 0;
         if ((!hasAudio || quickDisconnects >= 3) && g_appState.running.load()) {
-            adbState->repairRequested.store(true);
+            requestRepair();
             quickDisconnects = 0;
             Sleep(100);
         }
@@ -394,7 +514,7 @@ void audioBridgeThread() {
     if (WaitForSingleObject(adbWorker.native_handle(), 1500) == WAIT_OBJECT_0) {
         adbWorker.join();
     } else {
-        fprintf(stderr, "[ADB] Worker did not stop within 1.5s; leaving it to finish independently\n");
+        voxlog::log("[ADB] Worker did not stop within 1.5s; leaving it to finish independently");
         adbWorker.detach();
     }
 }
@@ -415,7 +535,14 @@ int main(int argc, char* argv[]) {
     }
 
     runtime_paths::MigrateLegacyConfigIfNeeded();
+    voxlog::init();
     g_appState.config = Config::load();
+    voxlog::log("[App] Starting VoxMic (serial=%s port=%d demand=%d alwaysHot=%d denoise=%s)",
+        g_appState.config.serial.empty() ? "auto" : g_appState.config.serial.c_str(),
+        g_appState.config.port,
+        g_appState.config.demandMode ? 1 : 0,
+        g_appState.config.alwaysHot ? 1 : 0,
+        g_appState.config.denoiseBackend.c_str());
     syncDspAtomsFromConfig();
     g_appState.demandMode.store(g_appState.config.demandMode, std::memory_order_relaxed);
     g_appState.alwaysHot.store(g_appState.config.alwaysHot, std::memory_order_relaxed);
@@ -468,7 +595,7 @@ int main(int argc, char* argv[]) {
     g_wasapiOutput = &wasapiOutput;
 
     if (!wasapiOutput.init(listDevices)) {
-        printf("ERROR: Failed to initialize WASAPI\n");
+        voxlog::log("[App] ERROR: Failed to initialize WASAPI");
         return 1;
     }
     if (listDevices) return 0;
@@ -478,7 +605,7 @@ int main(int argc, char* argv[]) {
 
     HWND hWnd = createSettingsWindow(hInstance, &g_appState.config);
     if (!hWnd) {
-        printf("ERROR: Failed to create settings window\n");
+        voxlog::log("[App] ERROR: Failed to create settings window");
         return 1;
     }
 
@@ -502,16 +629,10 @@ int main(int argc, char* argv[]) {
 
     MSG msg;
     while (GetMessage(&msg, NULL, 0, 0)) {
-        // Route the settings window's messages through IsDialogMessage so the
-        // Tab key walks its fields and Enter/Escape reach the default button -
-        // the window is not a dialog, so without this there is no tab order at
-        // all. It returns TRUE when it consumed the message itself.
-        //
-        // WM_NOTIFY and WM_COMMAND are exempt: they are how a control reports
-        // what the user just did, and IsDialogMessage runs a dialog's own
-        // navigation over them instead of delivering them. Swallowing
-        // TCN_SELCHANGE there left the DSP page blank - the tab moved but the
-        // window procedure was never told, so the page never switched.
+        if (msg.hwnd == hWnd && msg.message == WM_APP_TRAY_SYNC) {
+            trayIcon.syncUi(g_appState.micRequested.load(std::memory_order_relaxed));
+            continue;
+        }
         if (msg.message != WM_NOTIFY && msg.message != WM_COMMAND &&
             IsDialogMessageA(hWnd, &msg)) {
             continue;
@@ -526,12 +647,13 @@ int main(int argc, char* argv[]) {
     g_appState.running.store(false);
     if (bridge.joinable()) bridge.join();
     if (g_monitorThread.joinable()) g_monitorThread.join();
+    g_appState.trayIcon = nullptr;
     wasapiOutput.stop();
 
     KillTimer(hWnd, 1);
 
-    printf("Done.\n");
-    fflush(stdout);
+    voxlog::log("[App] Shutdown complete");
+    voxlog::shutdown();
 
     ReleaseMutex(hMutex);
     CloseHandle(hMutex);

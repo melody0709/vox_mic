@@ -1,4 +1,5 @@
 #include "adb_control.h"
+#include "runtime_log.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cstdio>
@@ -66,7 +67,7 @@ std::string runCommandNoWindow(const std::string& cmdLine, unsigned long timeout
             timedOut = true;
             TerminateProcess(pi.hProcess, 1);
             if (WaitForSingleObject(pi.hProcess, 100) != WAIT_OBJECT_0) {
-                fprintf(stderr, "[ADB] Terminated command did not exit before deadline\n");
+                voxlog::log("[ADB] Terminated command did not exit before deadline: %s", cmdLine.c_str());
             }
             break;
         }
@@ -127,6 +128,65 @@ const std::string& ADBControl::selectedSerial() const {
     return m_serial;
 }
 
+bool ADBControl::isUsingFallback() const {
+    return m_usingFallback;
+}
+
+const std::string& ADBControl::lastKnownWifiEndpoint() const {
+    return m_lastKnownWifiEndpoint;
+}
+
+void ADBControl::refreshLearnedWifiEndpoint() {
+    if (m_usingFallback || m_serial.empty() || adb_helpers::isNetworkAdbSerial(m_serial)) {
+        return;
+    }
+    const uint64_t now = GetTickCount64();
+    const uint64_t cooldownMs = m_lastKnownWifiEndpoint.empty() ? 30000 : 60000;
+    if (m_lastWifiLearnAt != 0 && now - m_lastWifiLearnAt < cooldownMs) {
+        return;
+    }
+    m_lastWifiLearnAt = now;
+    const std::string cmd = commandPrefix() +
+        " shell \"echo PORT=$(getprop service.adb.tcp.port); ip -f inet addr show wlan0\"";
+    const std::string endpoint =
+        adb_helpers::parseWifiEndpointFromShell(runCommandNoWindow(cmd, 800, m_stop));
+    if (!endpoint.empty() && endpoint != m_lastKnownWifiEndpoint) {
+        m_lastKnownWifiEndpoint = endpoint;
+        voxlog::log("[ADB] Learned fallback Wi-Fi endpoint for %s: %s",
+            m_serial.c_str(), m_lastKnownWifiEndpoint.c_str());
+    }
+}
+
+std::string ADBControl::queryDeviceSerialNo(const std::string& transportSerial) {
+    const uint64_t now = GetTickCount64();
+    auto it = m_serialnoCache.find(transportSerial);
+    if (it != m_serialnoCache.end() && now < it->second.expiresAt) {
+        return it->second.serialNo;
+    }
+    const std::string cmd = "adb -s " + transportSerial + " shell getprop ro.serialno";
+    const std::string serialNo =
+        adb_helpers::parseTrimmedFirstLine(runCommandNoWindow(cmd, 800, m_stop));
+    const uint64_t ttlMs = serialNo.empty() ? 10000 : 30000;
+    if (m_serialnoCache.size() >= 16) {
+        std::erase_if(m_serialnoCache, [now](const auto& kv) { return now >= kv.second.expiresAt; });
+    }
+    m_serialnoCache[transportSerial] = SerialCacheEntry{serialNo, now + ttlMs};
+    return serialNo;
+}
+
+std::string ADBControl::findSameDeviceNetworkTransport(
+    const std::vector<std::string>& devices, const std::string& preferredSerial) {
+    const auto candidates =
+        adb_helpers::collectNetworkFallbackCandidates(devices, preferredSerial);
+    for (const auto& candidate : candidates) {
+        if (m_stop.stop_requested()) return {};
+        if (queryDeviceSerialNo(candidate) == preferredSerial) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
 std::string ADBControl::commandPrefix() const {
     if (m_serial.empty()) return "adb";
     return "adb -s " + m_serial;
@@ -144,8 +204,7 @@ bool ADBControl::startApp(const std::string& component, bool ns, bool aec, bool 
         : " shell am start -n " + component);
     const auto result = runCommandNoWindow(command + extras, timeoutMs, m_stop);
     if (!adb_helpers::isServiceStartFailureOutput(result)) return true;
-    printf("[ADB] Android %s start failed: %s\n", headless ? "service" : "Activity", result.c_str());
-    fflush(stdout);
+    voxlog::log("[ADB] Android %s start failed: %s", headless ? "service" : "Activity", result.c_str());
     return false;
 }
 
@@ -174,13 +233,30 @@ adb_helpers::SourceLiveness ADBControl::checkAudioSourceLiveness(
     return adb_helpers::parseSourceAliveOutput(runCommandNoWindow(cmd, timeoutMs, m_stop));
 }
 
-bool ADBControl::createForward(int port, const std::string& remoteSocket) {
-    if (verifyForward(port, remoteSocket)) return true;
+bool ADBControl::refreshForward(int port, const std::string& remoteSocket) {
+    return createForward(port, remoteSocket, true);
+}
+
+bool ADBControl::createForward(int port, const std::string& remoteSocket, bool forceRefresh) {
+    if (!forceRefresh && verifyForward(port, remoteSocket)) return true;
+    if (forceRefresh) {
+        const auto existing = runCommandNoWindow("adb forward --list", 1000, m_stop);
+        const auto owners = adb_helpers::findForwardsOnPort(existing, port, remoteSocket);
+        bool removedCurrent = false;
+        for (const auto& owner : owners) {
+            runCommandNoWindow("adb -s " + owner + " forward --remove tcp:" + std::to_string(port),
+                500, m_stop);
+            if (owner == m_serial) removedCurrent = true;
+        }
+        if (!removedCurrent) {
+            runCommandNoWindow(commandPrefix() + " forward --remove tcp:" + std::to_string(port),
+                500, m_stop);
+        }
+    }
     const auto cmd = commandPrefix() + " forward tcp:" + std::to_string(port) + " " + remoteSocket;
     const auto result = runCommandNoWindow(cmd, 1000, m_stop);
     if (adb_helpers::hasAdbErrorOutput(result)) {
-        printf("[ADB] Forward failed: %s\n", result.c_str());
-        fflush(stdout);
+        voxlog::log("[ADB] Forward failed: %s", result.c_str());
         return false;
     }
     return verifyForward(port, remoteSocket);
@@ -204,40 +280,82 @@ bool ADBControl::verifyForward(int port, const std::string& remoteSocket) const 
 
 bool ADBControl::init(const std::string& preferredSerial) {
     if (!isADBExists()) {
-        printf("ERROR: adb not found. Install Android Platform Tools and make sure adb is in PATH.\n");
+        voxlog::log("[ADB] ERROR: adb not found in PATH");
         return false;
     }
 
     auto devices = getDevices();
+    const std::string selected = adb_helpers::selectTargetDevice(devices, preferredSerial);
+    if (!selected.empty()) {
+        m_lastWaitSummary.clear();
+        if (preferredSerial.empty() && devices.size() > 1) {
+            voxlog::log("[ADB] Multiple devices detected, auto-selected first: %s", selected.c_str());
+        } else if (m_serial != selected || m_usingFallback) {
+            voxlog::log("[ADB] Device selected: %s", selected.c_str());
+        }
+        m_serial = selected;
+        m_usingFallback = false;
+        return true;
+    }
+
+    if (!preferredSerial.empty() && !adb_helpers::isNetworkAdbSerial(preferredSerial)) {
+        std::string fallback = findSameDeviceNetworkTransport(devices, preferredSerial);
+        if (fallback.empty() && !m_lastKnownWifiEndpoint.empty() && !m_stop.stop_requested()) {
+            const bool alreadyListed =
+                std::find(devices.begin(), devices.end(), m_lastKnownWifiEndpoint) != devices.end();
+            const uint64_t now = GetTickCount64();
+            if (!alreadyListed && now >= m_nextWifiConnectAttemptAt) {
+                m_nextWifiConnectAttemptAt = now + 15000;
+                voxlog::log("[ADB] Preferred USB device %s offline; attempting adb connect %s",
+                    preferredSerial.c_str(), m_lastKnownWifiEndpoint.c_str());
+                runCommandNoWindow("adb connect " + m_lastKnownWifiEndpoint, 1500, m_stop);
+                m_serialnoCache.erase(m_lastKnownWifiEndpoint);
+                devices = getDevices();
+                if (!adb_helpers::selectTargetDevice(devices, preferredSerial).empty()) {
+                    m_lastWaitSummary.clear();
+                    m_serial = preferredSerial;
+                    m_usingFallback = false;
+                    voxlog::log("[ADB] Device selected: %s", m_serial.c_str());
+                    return true;
+                }
+                fallback = findSameDeviceNetworkTransport(devices, preferredSerial);
+            }
+        }
+        if (!fallback.empty()) {
+            m_lastWaitSummary.clear();
+            if (m_serial != fallback || !m_usingFallback) {
+                voxlog::log("[ADB] Preferred USB device %s offline; falling back to same-device Wi-Fi transport %s",
+                    preferredSerial.c_str(), fallback.c_str());
+            }
+            m_serial = fallback;
+            m_usingFallback = true;
+            return true;
+        }
+    }
+
+    m_serial.clear();
+    m_usingFallback = false;
     if (devices.empty()) {
-        printf("ERROR: No Android device is online. Enable USB debugging and check that adb devices shows device.\n");
+        m_lastWaitSummary.clear();
         return false;
     }
 
-    if (!preferredSerial.empty()) {
-        for (const auto& d : devices) {
-            if (d == preferredSerial) {
-                m_serial = preferredSerial;
-                printf("Device selected: %s\n", m_serial.c_str());
-                return true;
-            }
-        }
-        printf("WARNING: Preferred device %s not found, falling back to auto-detect\n",
-            preferredSerial.c_str());
+    std::string attached;
+    for (size_t i = 0; i < devices.size(); ++i) {
+        if (i > 0) attached += ',';
+        attached += devices[i];
     }
-
-    if (devices.size() > 1) {
-        printf("WARNING: Multiple devices detected, using first: %s\n", devices[0].c_str());
-        printf("Select a specific device via Settings or --serial\n");
+    if (attached != m_lastWaitSummary) {
+        m_lastWaitSummary = attached;
+        voxlog::log("[ADB] Preferred device %s not online (attached=[%s]); waiting",
+            preferredSerial.c_str(), attached.c_str());
     }
-
-    m_serial = devices[0];
-    printf("Android device online: %s\n", m_serial.c_str());
-    return true;
+    return false;
 }
 
 std::expected<ADBControl::Listener, AppError> ADBControl::setupAudioSource(const std::string& androidComponent,
-    const std::string& androidSocket, int port, bool ns, bool aec, bool agc) {
+    const std::string& androidSocket, int port, bool ns, bool aec, bool agc,
+    bool forceRefreshForward) {
     using adb_helpers::SourceLiveness;
     const auto startupDeadline = GetTickCount64() + 7000;
     auto startAndWait = [&](bool headless) {
@@ -265,7 +383,7 @@ std::expected<ADBControl::Listener, AppError> ADBControl::setupAudioSource(const
     if (!adb_helpers::deriveVoxMicServiceComponent(androidComponent).empty()) {
         state = startAndWait(true);
         if (state != SourceLiveness::Alive) {
-            printf("[ADB] Headless listener unavailable, using Activity: %s\n", androidComponent.c_str());
+            voxlog::log("[ADB] Headless listener unavailable, using Activity: %s", androidComponent.c_str());
         }
     }
     if (state != SourceLiveness::Alive && !m_stop.stop_requested()) state = startAndWait(false);
@@ -274,13 +392,14 @@ std::expected<ADBControl::Listener, AppError> ADBControl::setupAudioSource(const
         return std::unexpected(AppError::make(AppErrorCode::unavailable,
             "Android audio source not ready: " + androidSocket));
     }
-    if (!createForward(port, "localabstract:" + androidSocket)) {
+    if (!createForward(port, "localabstract:" + androidSocket, forceRefreshForward)) {
         return std::unexpected(AppError::make(AppErrorCode::io,
             "ADB forward not verified on tcp:" + std::to_string(port)));
     }
-    printf("[ADB] Forward configured on tcp:%d, Android listener %s\n", port,
-           state == SourceLiveness::Alive ? "ready" : "unverified");
-    fflush(stdout);
+    refreshLearnedWifiEndpoint();
+    voxlog::log("[ADB] Forward configured on tcp:%d (serial=%s fallback=%d refresh=%d), Android listener %s",
+        port, m_serial.c_str(), m_usingFallback ? 1 : 0, forceRefreshForward ? 1 : 0,
+        state == SourceLiveness::Alive ? "ready" : "unverified");
     return state == SourceLiveness::Alive ? Listener::Ready : Listener::Unverified;
 }
 

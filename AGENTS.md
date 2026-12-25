@@ -11,6 +11,7 @@ lives in the files below.
 | Need | Read |
 |------|------|
 | Data flow, thread model, parameters, monitor detection | `ARCHITECTURE.md` |
+| Troubleshooting, logs, USB/ADB/WASAPI & companion `scrcpy` scripts (`C:\Users\kawae\OneDrive\Desktop\scrcpy-win64-v3.3.4`) | `TROUBLESHOOTING.md` (`doc/zh-CN/TROUBLESHOOTING.md`) |
 | Build / package / sign / Android keystore | `BUILD.md` |
 | User-facing guide | `README.md` |
 | Upgrade contract, signing | `packaging/windows/UPGRADE_CONTRACT.md` |
@@ -104,7 +105,7 @@ Version is unified in `src/version.h` (`APP_VERSION` macro). On each bump, modif
 |---|------|--------------|--------|
 | 1 | `src/version.h` | `#define APP_VERSION` | `"x.y.z"` |
 | 2 | `android_app/app/build.gradle` | `versionName` | Sync `APP_VERSION` string |
-| 3 | `android_app/app/build.gradle` | `versionCode` | +1 (last=18) |
+| 3 | `android_app/app/build.gradle` | `versionCode` | +1 (last=19) |
 
 `src/tray_icon.cpp` auto-syncs via `#include "version.h"`, no manual change needed.
 CMake/MSI versions are derived automatically (`CMakeLists.txt` → `runtime-manifest.json` → MSI `ProductVersion`).

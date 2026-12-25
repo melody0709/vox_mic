@@ -1,4 +1,5 @@
 #include "device_enum.h"
+#include "runtime_log.h"
 #include <functiondiscoverykeys_devpkey.h>
 #include <cstdio>
 #include <vector>
@@ -7,7 +8,7 @@ IMMDevice* findVBCableDevice(IMMDeviceEnumerator* pEnumerator) {
     IMMDeviceCollection* pCollection = nullptr;
     HRESULT hr = pEnumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &pCollection);
     if (FAILED(hr)) {
-        printf("EnumAudioEndpoints failed: 0x%08lx\n", hr);
+        voxlog::log("[WASAPI] EnumAudioEndpoints failed: 0x%08lx", hr);
         return nullptr;
     }
 
@@ -27,7 +28,7 @@ IMMDevice* findVBCableDevice(IMMDeviceEnumerator* pEnumerator) {
             hr = pProps->GetValue(PKEY_Device_FriendlyName, &varName);
             if (SUCCEEDED(hr) && varName.vt == VT_LPWSTR) {
                 if (wcsstr(varName.pwszVal, L"CABLE Input") != nullptr) {
-                    printf("Found VB-CABLE: %ls\n", varName.pwszVal);
+                    voxlog::log("[WASAPI] Found VB-CABLE: %ls", varName.pwszVal);
                     PropVariantClear(&varName);
                     pProps->Release();
                     pCollection->Release();
@@ -48,7 +49,7 @@ IMMDevice* getDefaultRenderDevice(IMMDeviceEnumerator* pEnumerator) {
     IMMDevice* pDevice = nullptr;
     HRESULT hr = pEnumerator->GetDefaultAudioEndpoint(eRender, eConsole, &pDevice);
     if (FAILED(hr)) {
-        printf("GetDefaultAudioEndpoint failed: 0x%08lx\n", hr);
+        voxlog::log("[WASAPI] GetDefaultAudioEndpoint failed: 0x%08lx", hr);
         return nullptr;
     }
 
@@ -59,7 +60,7 @@ IMMDevice* getDefaultRenderDevice(IMMDeviceEnumerator* pEnumerator) {
         PropVariantInit(&varName);
         hr = pProps->GetValue(PKEY_Device_FriendlyName, &varName);
         if (SUCCEEDED(hr) && varName.vt == VT_LPWSTR) {
-            printf("Using default device: %ls\n", varName.pwszVal);
+            voxlog::log("[WASAPI] WARNING: Using default render device: %ls", varName.pwszVal);
             PropVariantClear(&varName);
         }
         pProps->Release();

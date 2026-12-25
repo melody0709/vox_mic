@@ -43,13 +43,16 @@ voxmic.exe
 
 | File | Responsibility |
 |------|---------------|
-| `main.cpp` | Entry point, main window creation (modeless), bridge thread (Always Hot), monitor thread, stats timer, DSP atomic variable sync |
-| `wasapi_output.h/cpp` | WASAPI event-driven init, render loop, Gain + DSP pipeline injection, QPC timing |
+| `main.cpp` | Entry point, main window creation (modeless), bridge thread (Always Hot), monitor thread, stats timer (with `inPeak`/`inZero`/`outPeak` level telemetry), DSP atomic variable sync |
+| `wasapi_output.h/cpp` | WASAPI event-driven init, render loop, Gain + DSP pipeline injection, QPC timing, lock-free `renderPeakMilli`, and endpoint self-healing on `FAILED(hr)` or 3x `WAIT_TIMEOUT` |
 | `device_enum.h/cpp` | WASAPI device enumeration, VB-CABLE lookup |
-| `ring_buffer.h` | Lock-free SPSC ring buffer |
-| `socket_client.h/cpp` | Winsock2 TCP client (includes waitForData) |
-| `adb_control.h/cpp` | ADB commands, device detection, headless `RecordService` launch (with `MainActivity` fallback), socket/service liveness probe (`adb_control_helpers.h`), verified port forwarding (**CreateProcess + CREATE_NO_WINDOW**, no flicker) |
-| `tray_icon.h/cpp` | System tray + context menu (includes gray version number) |
+| `ring_buffer.h` | Lock-free SPSC ring buffer (consumer-safe `discard()` used on render recovery) |
+| `socket_client.h/cpp` | Winsock2 TCP client (`waitForData`, `SO_RCVTIMEO`, `lastError()`) |
+| `adb_control.h/cpp` | ADB commands, USB-first device selection with same-device Wi-Fi ADB fallback (`ro.serialno` verified + cached, learned `wlan0` endpoint auto-`adb connect`, idle switch-back to USB; never hijacks another phone), headless `RecordService` launch (with `MainActivity` fallback), liveness probe (`adb_control_helpers.h`), verified port forwarding & `refreshForward()` (**CreateProcess + CREATE_NO_WINDOW**, no flicker) |
+| `runtime_paths.h/cpp` | Executable / mutable data directory resolution (`%LOCALAPPDATA%\VoxMic`), legacy `config.ini` migration, `LogPath()` |
+| `runtime_log.h/cpp` | Thread-safe rolling runtime log (`%LOCALAPPDATA%\VoxMic\voxmic.log`, 2 MB rollover, shutdown-safe; never called on RT render hot path) |
+| `tray_icon.h/cpp` | System tray + context menu (includes gray version number), UI-thread-marshalled status tooltip (`USB` / `Wi-Fi` / `Disconnected`) and edge-triggered fallback / dual-path disconnect notifications |
+| `toast_popup.h/cpp` | DPI-aware, focus-safe (`WS_EX_NOACTIVATE`), Win32 GDI bottom-right floating notification card (semantic blue/teal/red accent bar, click-to-dismiss & auto-dismiss) |
 | `config.h/cpp` | config.ini persistence (**20 fields**) |
 | `settings_dialog.h/cpp` | **Main window** GUI (device/network/app/audio/DSP/Debug, modeless persistent window) |
 | **`mic_usage_monitor.h/cpp`** | One-time session bootstrap, event-driven session discovery, tracked-state reconciliation, Demand Mode debounce/fail-open policy |
@@ -117,7 +120,7 @@ voxmic.exe
 | Demand Mode toggle | Tray context menu, persisted to registry | `g_demandMode` | tray -> monitor |
 | Idle ring buffer reset | 5s (50 x 100ms) | -- | bridge |
 | Socket idle disconnect | 5s (500 blocks) Always Hot OFF | `g_alwaysHot` | bridge |
-| Socket stall disconnect | 9s (90 x 100ms) | -- | bridge |
+| Socket stall disconnect | 2.0s initial-audio (20 x 100ms) / 5.0s mid-stream (50 x 100ms) | -- | bridge |
 
 ## Thread Model
 
@@ -206,7 +209,7 @@ After cloning, run `git lfs pull`. `build.bat --dpdfnet` verifies the vendored f
 
 | Threshold | Value |
 |-----------|-------|
-| Socket stall disconnect | 9s (90x100ms) |
+| Socket stall disconnect | 2.0s initial-audio (20x100ms) / 5.0s mid-stream (50x100ms) |
 | Socket idle disconnect | 5s (500 blocks, AlwaysHot OFF) |
 | Ring buffer reset | Every 50 blocks (0.5s) |
 | Bridge reconnect | ~0.3-0.8ms QPC |
@@ -237,4 +240,9 @@ Configuration has 20 fields persisted in `config.ini`. `syncDspAtomsFromConfig()
 
 1. **Per-session COM events** (`IAudioSessionNotification` + one `IAudioSessionEvents` observer per capture session): targets the CABLE Output capture endpoint (`EnumAudioEndpoints(eCapture)` name match, fallback to default if not found). Existing sessions are enumerated once at initialization; `OnSessionCreated` retains and queues later sessions for the monitor thread. State callbacks publish atomic state and wake the monitor thread.
 2. **200 ms reconciliation** (`mic_usage_monitor.cpp`): calls `GetState()` only on already tracked sessions to repair missed/reordered state callbacks; it never repeatedly creates session enumerators. The final inactive transition uses a 400 ms grace period. Signal amplitude is never used as session activity.
-3. **Render event timeout** (`wasapi_output.cpp`): 3 consecutive `WaitForSingleObject` timeouts -> `renderStallScore=3`; the bridge uses the `effectiveActive = demandOff || (micRequested && !renderStalled)` gate. Monitor initialization failure is fail-open so it cannot permanently mute the source.
+3. **Render event timeout & endpoint self-healing** (`wasapi_output.cpp`): 3 consecutive `WaitForSingleObject` timeouts -> `renderStallScore=3`; the bridge uses the `effectiveActive = demandOff || (micRequested && !renderStalled)` gate, while `renderThread()` tears down and reinitializes the WASAPI endpoint on either `FAILED(hr)` or `renderStallScore >= 3` (draining the ring buffer via consumer-safe `discard()`). Monitor initialization failure is fail-open so it cannot permanently mute the source.
+
+## Runtime Logging & Troubleshooting
+
+- Always-on rolling log: `%LOCALAPPDATA%\VoxMic\voxmic.log` (2 MB, `.1` backup), recording startup device/format selection, `MicUsageMonitor` transitions, ADB health-check failures (`pinned`/`fallback`/`online`/`forward`/`liveness`), Wi-Fi fallback & USB switch-back, tray notifications, socket disconnects (`eof`/`wsa`/`timeout`), WASAPI recovery, and `[Stats]` with `level(inPeak / inZero / outPeak)`.
+- Full symptom-to-log triage, USB/driver checks, and companion `scrcpy` launcher scripts (`C:\Users\kawae\OneDrive\Desktop\scrcpy-win64-v3.3.4`): see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).

@@ -12,6 +12,7 @@ namespace runtime_paths {
 constexpr wchar_t kPortableFlagName[] = L"portable.flag";
 constexpr wchar_t kAppName[] = L"VoxMic";
 constexpr wchar_t kConfigFileName[] = L"config.ini";
+constexpr wchar_t kLogFileName[] = L"voxmic.log";
 
 static std::wstring CurrentExecutablePath() {
     for (DWORD capacity = MAX_PATH; capacity <= 32768; capacity *= 2) {
@@ -64,6 +65,10 @@ std::wstring MutableDataDir() {
 
 std::wstring ConfigPath() {
     return MutableDataDir() + L"\\" + kConfigFileName;
+}
+
+std::wstring LogPath() {
+    return MutableDataDir() + L"\\" + kLogFileName;
 }
 
 // 旧配置迁移（一次性）：仅非 Portable 模式执行。

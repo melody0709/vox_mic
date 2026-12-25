@@ -13,6 +13,10 @@ Android Phone Mic -> [VoxMic Source App] -> ADB -> This Program -> VB-CABLE -> W
                                     [DSP] RNNoise/DPDFNet -> HPF -> EQ -> Comp -> Limiter
 ```
 
+## v0.7.6 Same-device Wi-Fi ADB fallback, Bottom-right HUD Toast & Runtime Diagnostics
+
+When a pinned USB phone disconnects or is unplugged, VoxMic verifies `ro.serialno` across online network ADB transports (or reconnects to the device's learned `wlan0` Wi-Fi ADB endpoint) to keep the microphone alive without ever hijacking another attached phone, and seamlessly switches back to USB when idle once USB returns. Status transitions and dual-path disconnects surface via a compact dark bottom-right floating toast (`PerMonitorV2` DPI-scaled, non-activating, 10 DIP green/blue/red indicator bar) backed by always-on rolling logs (`%LOCALAPPDATA%\VoxMic\voxmic.log`) and WASAPI endpoint self-healing. See [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) for log triage and companion `scrcpy` launcher integration notes.
+
 ## v0.7.5 Demand Mode reliability
 
 ADB checks and recovery run separately from the Windows audio connection. The Android source reuses a stopped recorder across connections, falls back to its permission screen when headless startup cannot establish a listener, and restricts external service commands to callers with Android's `DUMP` permission.
